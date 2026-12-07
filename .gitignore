@@ -2,3 +2,5 @@ target/
 .vercel/
 **/.vercel/
 .DS_Store
+.vercel
+.env*
