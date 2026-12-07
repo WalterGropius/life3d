@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>3D Life · Rust + WebAssembly</title>
+<style>
+:root {
+  --ink: #e7eaff;
+  --dim: #8d95bd;
+  --accent: #5ee7ff;
+  --accent2: #ff5ec4;
+  --glass: rgba(12, 14, 30, .66);
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; height: 100%; overflow: hidden;
+  background: #04050b; color: var(--ink);
+  font: 12px/1.45 ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, sans-serif;
+  user-select: none; -webkit-user-select: none;
+}
+#view {
+  position: fixed; inset: 0; width: 100%; height: 100%; display: block;
+  cursor: grab; touch-action: none;
+}
+#view:active { cursor: grabbing; }
+body.draw #view { cursor: crosshair; }
+.vignette {
+  position: fixed; inset: 0; pointer-events: none;
+  background: radial-gradient(ellipse at 50% 42%, transparent 52%, rgba(0,0,0,.6) 100%);
+}
+#panel {
+  position: fixed; top: 14px; left: 14px; width: 276px;
+  max-height: calc(100vh - 28px); overflow: auto; padding: 16px;
+  background: var(--glass);
+  backdrop-filter: blur(16px) saturate(1.3); -webkit-backdrop-filter: blur(16px) saturate(1.3);
+  border: 1px solid rgba(255,255,255,.09); border-radius: 18px;
+  box-shadow: 0 24px 70px rgba(0,0,0,.5);
+  scrollbar-width: thin;
+}
+body.hide-ui #panel, body.hide-ui #hint { display: none; }
+header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+h1 {
+  margin: 0; font-size: 17px; font-weight: 800; letter-spacing: .2em;
+  background: linear-gradient(90deg, var(--accent), var(--accent2));
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.sub { color: var(--dim); font-size: 10.5px; letter-spacing: .02em; }
+.section { margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,.07); }
+.row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.row > * { flex: 1 1 auto; }
+button {
+  font: inherit; color: var(--ink); cursor: pointer;
+  background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.11);
+  border-radius: 10px; padding: 7px 10px; transition: background .15s, transform .05s;
+}
+button:hover { background: rgba(255,255,255,.14); }
+button:active { transform: scale(.98); }
+button.primary {
+  background: linear-gradient(90deg, rgba(94,231,255,.28), rgba(255,94,196,.28));
+  border-color: rgba(94,231,255,.45); font-weight: 650;
+}
+button.wide { width: 100%; margin-top: 8px; }
+button.on { background: rgba(94,231,255,.2); border-color: rgba(94,231,255,.5); }
+label.ctl { display: block; margin: 10px 0 0; }
+label.ctl > .lbl { display: flex; justify-content: space-between; color: var(--dim); margin-bottom: 5px; }
+label.ctl b, .lbl b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+input[type=range] { width: 100%; accent-color: var(--accent); margin: 0; }
+select, input[type=text] {
+  width: 100%; font: inherit; color: var(--ink);
+  background: rgba(0,0,0,.35); border: 1px solid rgba(255,255,255,.12);
+  border-radius: 9px; padding: 6px 8px;
+}
+select option { background: #11142a; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.toggles { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 10px; margin-top: 10px; color: var(--dim); }
+.toggles label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.toggles input { accent-color: var(--accent); }
+.err { color: #ff8aa0; min-height: 15px; font-size: 11px; margin-top: 4px; }
+#stats {
+  display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+#stats dt { color: var(--dim); }
+#stats dd { margin: 0; text-align: right; }
+#hint {
+  position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
+  color: var(--dim); font-size: 11px; white-space: nowrap;
+  background: rgba(10, 12, 26, .55); backdrop-filter: blur(10px);
+  padding: 7px 14px; border-radius: 999px; border: 1px solid rgba(255,255,255,.06);
+}
+kbd {
+  font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink);
+  background: rgba(255,255,255,.08); border-radius: 4px; padding: 0 4px;
+}
+#fatal {
+  position: fixed; inset: 0; display: none; place-items: center; text-align: center;
+  padding: 40px; background: #04050b; color: #ffb3c4; font-size: 14px;
+}
+#fatal.show { display: grid; }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div class="vignette"></div>
+
+<aside id="panel">
+  <header>
+    <h1>3D LIFE</h1>
+    <span class="sub">Rust · WebAssembly · WebGL2</span>
+  </header>
+
+  <div class="section">
+    <div class="row">
+      <button id="btn-play" class="primary">Pause</button>
+      <button id="btn-step" title="Step one generation (S)">Step</button>
+      <button id="btn-random" title="New random seed (R)">Seed</button>
+      <button id="btn-clear" title="Clear (C)">Clear</button>
+    </div>
+    <label class="ctl">
+      <span class="lbl"><span>Speed</span><span><b id="v-speed">10</b> gen/s</span></span>
+      <input id="speed" type="range" min="1" max="60" value="10">
+    </label>
+    <button id="btn-surprise" class="wide">✦ Surprise me</button>
+  </div>
+
+  <div class="section">
+    <div class="lbl" style="color:var(--dim);margin-bottom:6px">Rule <span style="opacity:.7">(birth / survival neighbour counts)</span></div>
+    <select id="rule-preset">
+      <option value="0">B5/S6789 · lively</option>
+      <option value="1">5766 · B6/S567</option>
+      <option value="2">4555 · B5/S45</option>
+      <option value="-1">Custom</option>
+    </select>
+    <div class="row" style="margin-top:6px">
+      <input id="rule-text" type="text" value="B5/S6789" spellcheck="false" autocomplete="off" aria-label="Rule in B/S notation">
+      <button id="btn-rule-random" title="Random rule">🎲</button>
+    </div>
+    <div id="rule-err" class="err"></div>
+  </div>
+
+  <div class="section">
+    <div class="grid2">
+      <label class="ctl" style="margin-top:0">
+        <span class="lbl"><span>Grid</span></span>
+        <select id="size">
+          <option value="32">32³</option>
+          <option value="48">48³</option>
+          <option value="64">64³</option>
+          <option value="96" selected>96³</option>
+          <option value="128">128³</option>
+          <option value="160">160³</option>
+        </select>
+      </label>
+      <label class="ctl" style="margin-top:0">
+        <span class="lbl"><span>Colour</span></span>
+        <select id="color">
+          <option value="0">Age</option>
+          <option value="1">Height</option>
+          <option value="2">Neon</option>
+        </select>
+      </label>
+    </div>
+    <div class="grid2">
+      <label class="ctl">
+        <span class="lbl"><span>Seed</span></span>
+        <select id="shape">
+          <option value="0">Ball</option>
+          <option value="1">Cube soup</option>
+          <option value="2" selected>Shell</option>
+        </select>
+      </label>
+      <label class="ctl">
+        <span class="lbl"><span>Density</span><span><b id="v-density">20%</b></span></span>
+        <input id="density" type="range" min="5" max="70" value="20">
+      </label>
+    </div>
+    <label class="ctl">
+      <span class="lbl"><span>Brush radius</span><span><b id="v-brush">2</b></span></span>
+      <input id="brush" type="range" min="0" max="6" value="2">
+    </label>
+    <div class="toggles">
+      <label><input type="checkbox" id="orbit" checked> Auto-orbit</label>
+      <label><input type="checkbox" id="glow" checked> Glow</label>
+      <label><input type="checkbox" id="floor" checked> Floor</label>
+      <label><input type="checkbox" id="draw"> Draw mode</label>
+    </div>
+  </div>
+
+  <div class="section">
+    <dl id="stats">
+      <dt>Generation</dt><dd id="st-gen">0</dd>
+      <dt>Alive cells</dt><dd id="st-alive">0</dd>
+      <dt>Cubes drawn</dt><dd id="st-draw">0</dd>
+      <dt>Sim step</dt><dd id="st-step">–</dd>
+      <dt>Build list</dt><dd id="st-build">–</dd>
+      <dt>Frame rate</dt><dd id="st-fps">–</dd>
+    </dl>
+  </div>
+</aside>
+
+<div id="hint">
+  Drag orbit · Right-drag pan · Wheel zoom · Click add · Right-click remove ·
+  <kbd>Space</kbd> play <kbd>S</kbd> step <kbd>R</kbd> seed <kbd>C</kbd> clear <kbd>D</kbd> draw <kbd>H</kbd> hide
+</div>
+
+<div id="fatal"></div>
+
+<script>
+const WASM_B64 = "__WASM_BASE64__";
+</script>
+<script>
+/*__APP_JS__*/
+</script>
+</body>
+</html>

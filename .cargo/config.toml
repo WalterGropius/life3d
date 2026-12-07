@@ -1,0 +1,3 @@
+[target.wasm32-unknown-unknown]
+# Browsers have shipped wasm SIMD for years; LLVM uses it for the byte-wise sums.
+rustflags = ["-C", "target-feature=+simd128"]
