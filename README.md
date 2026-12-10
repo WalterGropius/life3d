@@ -1,7 +1,10 @@
-# 3D Life
+# N-D Life
 
-A Game-of-Life-style cellular automaton in 3D. The simulation is Rust, compiled
-to WebAssembly and driven from a single HTML page that renders with WebGL2.
+Game-of-Life-style cellular automata on a torus of 1 to 11 dimensions, plus
+hyperbolic space (the order-5 cubic honeycomb {4,3,5}). The simulation is Rust,
+compiled to WebAssembly and driven from a single HTML page that renders with
+WebGL2. The flow colouring, flow haze, particle trails, boids, foam and life
+support come from the 2D *Life Flow* page and are carried over to 3D.
 
 ## Run it
 
@@ -12,81 +15,160 @@ open dist/life3d.html     # self-contained: the wasm is embedded, no server need
 
 Requires a Rust toolchain with the `wasm32-unknown-unknown` target
 (`rustup target add wasm32-unknown-unknown`) and Python 3. The core has no
-dependencies.
+dependencies. URL parameters pick the start: `?d=5&view=unfold&color=speed`,
+`?space=h&view=inside`.
+
+## Spaces and views
+
+| Space | Grid | Views |
+| --- | --- | --- |
+| 1D | 128–1024 cells | **history stack**: each generation is a row, time goes up |
+| 2D | 48²–160² | **history stack** (a 3D sculpture of the past) or **flat** |
+| 3D | 32³–160³ | the grid itself |
+| 4D–11D | side 4–45, at most 4,194,304 cells | **shadow**, **slice**, **unfold** |
+| H³ | 12k–60k cubes of {4,3,5} | **poincaré ball**, **klein ball**, **inside** |
+
+- **Shadow** sums each 3D column over all the hidden axes. Cube size shows how
+  full the column is, and the *4th axis* colour mode shows where along axis 4 the
+  column's cells sit (circular mean).
+- **Slice** shows one 3D section, with a slider per hidden axis.
+- **Unfold** shows every cell. Hidden axis *k* nests as blocks along display axis
+  *k* mod 3, with gaps between the blocks.
+- **H³**: five cubes meet at each edge, which is impossible in flat space. In the
+  Poincaré ball, cells shrink towards the rim. In the Klein ball, faces stay flat.
+  **Inside** puts the camera in the space: WASD/QE to fly, drag to look. The view
+  re-anchors on the nearest cell as you move, so you never reach the edge of the
+  generated region.
+
+**Neighbourhoods**: Moore (3^d − 1, the whole box) or von Neumann (2d, face
+neighbours). In 7D and up the Moore box holds thousands of cells and behaves like
+mean field: no rule the search tried survived. So von Neumann is the default
+there. In H³ "touching" counts all 110 cells that share a face, edge or vertex.
+Cells near the region boundary have fewer, so counts are scaled to 110. "Faces"
+counts the 6 face neighbours.
+
+## Rules
+
+B/S notation: `B6/S567` means a dead cell with 6 live neighbours is born, and a
+live cell with 5, 6 or 7 survives.
+
+- Counts above 9 are comma lists or ranges: `B10,11/S12-14`.
+- Fractions of the neighbourhood work as in the 2D *Life Flow*:
+  `B.25-.39/S.25-.45`. They are handy when the neighbourhood is in the
+  thousands.
+
+Each space and neighbourhood has its own presets and remembers your last rule.
+The dice button gives a random rule that suits the neighbourhood size. The
+presets above 3D come from `examples/search.rs` and were checked against the
+page's seeding with `examples/probe.rs`.
+
+## Colour and layers
+
+| Colour | Meaning |
+| --- | --- |
+| flow | hue = direction the pattern moves (on screen), white = still |
+| flow map | RGB = x, y, z of the flow |
+| speed | heat palette, bright = fast |
+| age, height, neon | classic palettes |
+| 4th axis | hue = position along axis 4 (4D and up) |
+| mono | plain |
+
+The flow field is computed in Rust as in the 2D page:
+
+- the first moment of the density change over the neighbourhood;
+- an exponential moving average of that;
+- two diffusion passes;
+- coarsened for big grids.
+
+Layers:
+
+- **cells**: the cubes.
+- **field**: additive flow haze.
+- **trails**: particles advected by the flow, with count, length and width
+  sliders.
+- **boids**: the particles flock (alignment, cohesion, separation) and are
+  steered by the flow.
+
+Toggles:
+
+- **foam**: rare spontaneous sparks.
+- **life support**: reseeds patches when life dies out or freezes, and starts
+  over when the grid is empty.
+
+Trails need a flow field in display coordinates, so they are off in H³ and in
+unfolds of 8D and up, where blocks are smaller than one flow cell.
 
 ## Controls
 
 | Input | Action |
 | --- | --- |
-| Drag (left) | Orbit the camera |
-| Right-drag | Pan |
-| Wheel | Zoom |
-| Click (left) | Add a brush of cells at the cursor |
-| Click (right) | Remove cells at the cursor |
-| Draw mode (`D`) | Left-hold paints, right-hold erases, Alt/Shift-drag still orbits |
-| `Space` | Play / pause |
-| `S` or `→` | Step one generation |
-| `R` | New random seed |
-| `C` | Clear |
-| `A` | Toggle auto-orbit |
-| `H` | Hide the panel |
+| Drag (left) | Orbit (inside H³: look) |
+| Right-drag | Pan (H³ balls: move through space) |
+| Wheel | Zoom (inside H³: fly forward) |
+| Click left / right | Add / remove a brush of cells |
+| `D` | Draw mode: hold to paint or erase, Alt/Shift-drag still orbits |
+| `1`–`9`, `0`, `-` | 1D–9D, 10D, 11D |
+| `Y` | H³ |
+| `V` / `N` / `K` | Cycle view / neighbourhood / colour |
+| `E` `G` `T` `B` | Field, cells, trails, boids |
+| `F` `L` | Foam, life support |
+| `Space`, `S` or `→` | Play / pause, step |
+| `R`, `C` | Reseed, clear |
+| `[` `]` | Slower, faster |
+| `A`, `H` | Auto-orbit (H³: drift), hide the panel |
 
-The translucent cube under the cursor is where a click adds cells (cyan) and,
-over a live cell, which one a right-click removes (red).
-
-## Rules
-
-Rules use Life-like B/S notation over the 26 Moore neighbours. `B6/S567` means a
-dead cell with 6 live neighbours is born, and a live cell with 5, 6 or 7 survives.
-Counts above 9 are comma-separated, for example `B10,11/S12-14`. The presets are
-`5766` (`B6/S567`) and `4555` (`B5/S45`). Type any rule into the box, or use the
-dice button for a random one.
+Settings persist in `localStorage`. `window.__life` is a console handle.
 
 ## Layout
 
-- `src/sim.rs`: the core. Padded toroidal grid, separable neighbour counting,
-  naive reference stepper, voxel picking (Amanatides-Woo DDA), render list.
-- `src/lib.rs`: the C ABI (`sim_*` exports) used by the page. No wasm-bindgen.
-- `examples/bench.rs`: native benchmark (`cargo run --release --example bench`).
-- `web/index.html`, `web/app.js`: UI, camera, input and the WebGL2 renderer.
+- `src/nd.rs`: the D-dimensional torus. Separable box sums (a 3-sum per axis)
+  for Moore, cross sums for von Neumann, a naive reference stepper, seeding,
+  painting and sparks.
+- `src/display.rs`: turns an N-D grid into 3D voxels (history, slice, shadow,
+  unfold). Also builds the flow field, the instanced draw list (exposed cubes,
+  then dying ones), haze and picking.
+- `src/hyper.rs`: the {4,3,5} honeycomb.
+  - Cells are Lorentz matrices in the hyperboloid model, grown by face
+    reflections.
+  - It also finds the 110 neighbour slots and transports flow vectors between
+    neighbouring cells' frames.
+  - The simulation, flow, draw list and re-centring live here too.
+- `src/lib.rs`: the C ABI (`nd_*`, `hy_*`) used by the page. No wasm-bindgen.
+- `examples/bench.rs`, `examples/search.rs`, `examples/probe.rs`: benchmark,
+  rule search, preset check.
+- `web/index.html`, `web/app.js`: UI, cameras, particles and the WebGL2 renderer.
+  Hyperbolic cells are drawn from a matrix texture and projected in the vertex
+  shader.
 - `build.py`: builds the wasm and inlines it into `dist/life3d.html`.
+  `deploy/index.html` is a copy.
 
 ## Tests and benchmarks
 
 ```bash
-cargo test --release                      # separable stepper == naive stepper, picking, render list
-cargo run --release --example bench      # throughput per grid size, naive vs separable
+cargo test --release                       # separable == naive in 1–11D, views, flow, honeycomb geometry
+cargo run --release --example bench       # step and display time per space and view
+cargo run --release --example search 5    # rule search: D (Moore), vD (von Neumann), h, hf
 ```
 
-Numbers and what changed are in the notes at the end of this README.
+The benchmark below was run natively (`cargo run --release --example bench`) in a
+Linux container. "display" means flow, voxels and the draw list.
 
-## Benchmark notes
+| D | side | cells | step | display | view |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 1024 | 1,024 | 0.002 ms | 0.33 ms | history |
+| 2 | 160 | 25,600 | 0.11 ms | 11.0 ms | history (160×160×96) |
+| 3 | 96 | 884,736 | 6.9 ms | 19.3 ms | direct |
+| 3 | 160 | 4,096,000 | 28.0 ms | 78.5 ms | direct |
+| 4 | 24 | 331,776 | 2.1 ms | 2.7 / 6.9 ms | shadow / unfold |
+| 6 | 8 | 262,144 | 0.66 ms | 0.10 ms | shadow |
+| 9 | 4 | 262,144 | 0.97 ms | 0.14 ms | shadow |
+| 11 | 4 | 4,194,304 | 57 ms | 2.0 / 21 ms | shadow / unfold |
 
-Native, `cargo run --release --example bench`, on this Mac. Random soup at 30%
-fill, warmed up for 20 generations. Rule B6/S567 shown; B5/S45 is within a few percent.
-
-Stepper, separable vs naive (26 explicit loads per cell), same seed:
-
-| n | naive | separable | speed-up |
+| H³ region | usable cells | build | step + flow + draw list |
 | --- | --- | --- | --- |
-| 32 | 0.216 ms | 0.073 ms | 2.95x |
-| 64 | 1.772 ms | 0.473 ms | 3.75x |
-| 96 | 5.949 ms | 1.570 ms | 3.79x |
+| 12k | 3,327 | 79 ms | 2.6 ms |
+| 30k | 8,439 | 356 ms | 8.4 ms |
+| 60k | 16,739 | 1.25 s | 22.9 ms |
 
-Separable throughput is about 440–580 Mcell/s across sizes.
-
-Render list (`build_instances`, cubes to draw each frame):
-
-| n | scan whole volume (before) | live-cell list (after) | speed-up |
-| --- | --- | --- | --- |
-| 96 | 0.41 ms | 0.04 ms | ~9x |
-| 160 | 1.89 ms | 0.21 ms | ~9x |
-
-The step itself is unchanged by that change. The browser build runs the step
-about 2x slower than native (roughly 3.2 ms at 96³ in wasm); I did not chase that
-gap.
-
-Default rule: a search over about 1,500 random B/S rules at 48³ found that the
-classic 5766 and 4555 rules collapse to still lifes from random starts. Most others
-either die out or fill the box. `B5/S6789` seeded as a shell at 20% density
-grows from about 7% to about 25% over 300 generations at 96³ and keeps changing.
+The page steps at most 28 ms of simulation per frame and drops any backlog, so
+big grids run slower but stay responsive.
