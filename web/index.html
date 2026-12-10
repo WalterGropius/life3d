@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
-<title>3D Life · Rust + WebAssembly</title>
+<title>N-D Life · Rust + WebAssembly</title>
 <style>
 :root {
   --ink: #e7eaff;
@@ -30,7 +30,7 @@ body.draw #view { cursor: crosshair; }
   background: radial-gradient(ellipse at 50% 42%, transparent 52%, rgba(0,0,0,.6) 100%);
 }
 #panel {
-  position: fixed; top: 14px; left: 14px; width: 276px;
+  position: fixed; top: 14px; left: 14px; width: 292px;
   max-height: calc(100vh - 28px); overflow: auto; padding: 16px;
   background: var(--glass);
   backdrop-filter: blur(16px) saturate(1.3); -webkit-backdrop-filter: blur(16px) saturate(1.3);
@@ -85,7 +85,7 @@ select option { background: #11142a; }
 #stats dd { margin: 0; text-align: right; }
 #hint {
   position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
-  color: var(--dim); font-size: 11px; white-space: nowrap;
+  color: var(--dim); font-size: 11px; white-space: nowrap; max-width: calc(100vw - 320px); overflow: hidden; text-overflow: ellipsis;
   background: rgba(10, 12, 26, .55); backdrop-filter: blur(10px);
   padding: 7px 14px; border-radius: 999px; border: 1px solid rgba(255,255,255,.06);
 }
@@ -93,6 +93,19 @@ kbd {
   font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink);
   background: rgba(255,255,255,.08); border-radius: 4px; padding: 0 4px;
 }
+.seg { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0 8px; }
+.seg button { padding: 3px 8px; border-radius: 8px; font-size: 11px; flex: 0 0 auto; }
+.seg button.on { background: rgba(94,231,255,.2); border-color: rgba(94,231,255,.55); color: #fff; }
+.seg button:disabled { opacity: .3; cursor: default; }
+#seg-space button { min-width: 28px; padding: 3px 0; }
+.lbl { display: flex; justify-content: space-between; color: var(--dim); margin-bottom: 5px; }
+#slices label.ctl { margin: 4px 0 6px; }
+.legend-row { display: flex; align-items: center; gap: 10px; color: var(--dim); font-size: 10.5px; }
+#legend { width: 26px; height: 26px; flex: 0 0 26px; border-radius: 50%; }
+#legend.ring { -webkit-mask: radial-gradient(circle, transparent 32%, #000 34%); mask: radial-gradient(circle, transparent 32%, #000 34%); }
+#legend.square { border-radius: 5px; }
+#legend-text { white-space: pre; line-height: 1.35; }
+#trail-ctl.off { display: none; }
 #fatal {
   position: fixed; inset: 0; display: none; place-items: center; text-align: center;
   padding: 40px; background: #04050b; color: #ffb3c4; font-size: 14px;
@@ -106,14 +119,24 @@ kbd {
 
 <aside id="panel">
   <header>
-    <h1>3D LIFE</h1>
+    <h1>N-D LIFE</h1>
     <span class="sub">Rust · WebAssembly · WebGL2</span>
   </header>
 
   <div class="section">
+    <div class="lbl"><span>Space</span><span id="space-note"></span></div>
+    <div class="seg" id="seg-space"></div>
+    <div class="lbl"><span>View</span><span id="view-note"></span></div>
+    <div class="seg" id="seg-view"></div>
+    <div id="slices"></div>
+    <div class="lbl"><span>Neighbours</span><span id="nbhd-note"></span></div>
+    <div class="seg" id="seg-nbhd"></div>
+  </div>
+
+  <div class="section">
     <div class="row">
       <button id="btn-play" class="primary">Pause</button>
-      <button id="btn-step" title="Step one generation (S)">Step</button>
+      <button id="btn-step" title="Step one generation (S or →)">Step</button>
       <button id="btn-random" title="New random seed (R)">Seed</button>
       <button id="btn-clear" title="Clear (C)">Clear</button>
     </div>
@@ -125,65 +148,69 @@ kbd {
   </div>
 
   <div class="section">
-    <div class="lbl" style="color:var(--dim);margin-bottom:6px">Rule <span style="opacity:.7">(birth / survival neighbour counts)</span></div>
-    <select id="rule-preset">
-      <option value="0">B5/S6789 · lively</option>
-      <option value="1">5766 · B6/S567</option>
-      <option value="2">4555 · B5/S45</option>
-      <option value="-1">Custom</option>
-    </select>
+    <div class="lbl"><span>Rule <span style="opacity:.7">(birth / survival)</span></span><span id="rule-k"></span></div>
+    <select id="rule-preset"></select>
     <div class="row" style="margin-top:6px">
-      <input id="rule-text" type="text" value="B5/S6789" spellcheck="false" autocomplete="off" aria-label="Rule in B/S notation">
+      <input id="rule-text" type="text" value="B5/S6789" spellcheck="false" autocomplete="off" aria-label="Rule in B/S notation"
+        title="Counts like B5/S6789 or B10,11/S12-14, or fractions of the neighbourhood like B.25-.39/S.25-.45">
       <button id="btn-rule-random" title="Random rule">🎲</button>
     </div>
     <div id="rule-err" class="err"></div>
   </div>
 
   <div class="section">
+    <div class="lbl"><span>Colour</span></div>
+    <div class="seg" id="seg-color"></div>
+    <div class="legend-row"><div id="legend"></div><div id="legend-text"></div></div>
+  </div>
+
+  <div class="section">
     <div class="grid2">
       <label class="ctl" style="margin-top:0">
-        <span class="lbl"><span>Grid</span></span>
-        <select id="size">
-          <option value="32">32³</option>
-          <option value="48">48³</option>
-          <option value="64">64³</option>
-          <option value="96" selected>96³</option>
-          <option value="128">128³</option>
-          <option value="160">160³</option>
-        </select>
+        <span class="lbl"><span id="size-label">Grid</span></span>
+        <select id="size"></select>
       </label>
       <label class="ctl" style="margin-top:0">
-        <span class="lbl"><span>Colour</span></span>
-        <select id="color">
-          <option value="0">Age</option>
-          <option value="1">Height</option>
-          <option value="2">Neon</option>
+        <span class="lbl"><span>Seed</span></span>
+        <select id="shape">
+          <option value="0">Ball</option>
+          <option value="1">Soup</option>
+          <option value="2">Shell</option>
         </select>
       </label>
     </div>
     <div class="grid2">
-      <label class="ctl">
-        <span class="lbl"><span>Seed</span></span>
-        <select id="shape">
-          <option value="0">Ball</option>
-          <option value="1">Cube soup</option>
-          <option value="2" selected>Shell</option>
-        </select>
-      </label>
       <label class="ctl">
         <span class="lbl"><span>Density</span><span><b id="v-density">20%</b></span></span>
         <input id="density" type="range" min="5" max="70" value="20">
       </label>
+      <label class="ctl">
+        <span class="lbl"><span>Brush</span><span><b id="v-brush">2</b></span></span>
+        <input id="brush" type="range" min="0" max="6" value="2">
+      </label>
     </div>
-    <label class="ctl">
-      <span class="lbl"><span>Brush radius</span><span><b id="v-brush">2</b></span></span>
-      <input id="brush" type="range" min="0" max="6" value="2">
-    </label>
-    <div class="toggles">
-      <label><input type="checkbox" id="orbit" checked> Auto-orbit</label>
-      <label><input type="checkbox" id="glow" checked> Glow</label>
-      <label><input type="checkbox" id="floor" checked> Floor</label>
-      <label><input type="checkbox" id="draw"> Draw mode</label>
+  </div>
+
+  <div class="section">
+    <div class="lbl"><span>Layers</span></div>
+    <div class="seg" id="seg-layers"></div>
+    <div class="lbl"><span>Physics &amp; camera</span></div>
+    <div class="seg" id="seg-toggles"></div>
+    <div id="trail-ctl">
+      <label class="ctl">
+        <span class="lbl"><span>Trails</span><span><b id="v-trailN">×1</b></span></span>
+        <input id="trailN" type="range" min="0" max="1" step="0.01" value="0.33" title="How many trail particles (or boids)">
+      </label>
+      <div class="grid2">
+        <label class="ctl">
+          <span class="lbl"><span>Length</span><span><b id="v-trailLen">24</b></span></span>
+          <input id="trailLen" type="range" min="4" max="64" step="1" value="24" title="Trail length in frames">
+        </label>
+        <label class="ctl">
+          <span class="lbl"><span>Width</span><span><b id="v-trailW">1.5px</b></span></span>
+          <input id="trailW" type="range" min="0.5" max="6" step="0.5" value="1.5" title="Trail width">
+        </label>
+      </div>
     </div>
   </div>
 
@@ -191,18 +218,15 @@ kbd {
     <dl id="stats">
       <dt>Generation</dt><dd id="st-gen">0</dd>
       <dt>Alive cells</dt><dd id="st-alive">0</dd>
+      <dt>Cells</dt><dd id="st-cells">0</dd>
       <dt>Cubes drawn</dt><dd id="st-draw">0</dd>
-      <dt>Sim step</dt><dd id="st-step">–</dd>
-      <dt>Build list</dt><dd id="st-build">–</dd>
+      <dt>Step + flow</dt><dd id="st-step">–</dd>
       <dt>Frame rate</dt><dd id="st-fps">–</dd>
     </dl>
   </div>
 </aside>
 
-<div id="hint">
-  Drag orbit · Right-drag pan · Wheel zoom · Click add · Right-click remove ·
-  <kbd>Space</kbd> play <kbd>S</kbd> step <kbd>R</kbd> seed <kbd>C</kbd> clear <kbd>D</kbd> draw <kbd>H</kbd> hide
-</div>
+<div id="hint"></div>
 
 <div id="fatal"></div>
 

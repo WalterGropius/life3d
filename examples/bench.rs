@@ -1,91 +1,70 @@
-//! Native benchmark for the simulation core.
+//! Native benchmark: step time per dimension, plus the display update (flow
+//! field and draw list) that follows each step in the page.
 //!
 //!     cargo run --release --example bench
-//!
-//! Prints step throughput for several grid sizes and rules, the cost of building
-//! the render list, and the speed-up of the separable stepper over the naive one.
 
-use life3d::sim::{Sim, DEFAULT_BIRTH, DEFAULT_SURVIVE, SHAPE_SOUP};
-use std::hint::black_box;
+use life3d::display::{Display, VIEW_DIRECT, VIEW_HISTORY, VIEW_SHADOW, VIEW_UNFOLD};
+use life3d::hyper::HyperSim;
+use life3d::nd::{moore, NdSim, SHAPE_SOUP};
 use std::time::Instant;
 
-fn make(n: usize, birth: u32, survive: u32) -> Sim {
-    let mut sim = Sim::new(n, 1234);
-    sim.set_rule(birth, survive);
-    sim.randomize(0.3, SHAPE_SOUP, 1234);
-    for _ in 0..20 {
-        sim.step(); // get past the random start so we measure a typical state
-    }
-    sim
-}
-
-fn time_steps(sim: &mut Sim, steps: usize, naive: bool) -> f64 {
+fn time<F: FnMut()>(reps: usize, mut f: F) -> f64 {
     let t = Instant::now();
-    for _ in 0..steps {
-        if naive {
-            sim.step_naive();
-        } else {
-            sim.step();
-        }
+    for _ in 0..reps {
+        f();
     }
-    black_box(sim.alive());
-    t.elapsed().as_secs_f64() / steps as f64
+    t.elapsed().as_secs_f64() * 1000.0 / reps as f64
 }
 
 fn main() {
-    let rules = [
-        ("B6/S567 (5766)", DEFAULT_BIRTH, DEFAULT_SURVIVE),
-        ("B5/S45 (4555)", 1 << 5, (1 << 4) | (1 << 5)),
+    println!("{:>3} {:>5} {:>9} {:>9} {:>10} {:>10}  view", "D", "n", "cells", "step ms", "display ms", "Mcell/s");
+    let cases: &[(usize, usize, u32)] = &[
+        (1, 1024, VIEW_HISTORY),
+        (2, 160, VIEW_HISTORY),
+        (3, 96, VIEW_DIRECT),
+        (3, 160, VIEW_DIRECT),
+        (4, 24, VIEW_SHADOW),
+        (4, 24, VIEW_UNFOLD),
+        (5, 12, VIEW_SHADOW),
+        (6, 8, VIEW_SHADOW),
+        (7, 6, VIEW_SHADOW),
+        (8, 5, VIEW_SHADOW),
+        (9, 4, VIEW_SHADOW),
+        (10, 4, VIEW_SHADOW),
+        (11, 4, VIEW_SHADOW),
+        (11, 4, VIEW_UNFOLD),
     ];
-
-    println!("== separable stepper ==");
-    println!(
-        "{:>4} {:>16} {:>9} {:>9} {:>11} {:>11} {:>10}",
-        "n", "rule", "ms/step", "Mcell/s", "alive", "cubes", "build ms"
-    );
-    for &n in &[32usize, 64, 96, 128, 160] {
-        for &(name, birth, survive) in &rules {
-            let mut sim = make(n, birth, survive);
-            let steps = (3_000_000 / (n * n * n)).clamp(4, 60);
-            let secs = time_steps(&mut sim, steps, false);
-
-            let alive = sim.alive();
-            let reps = 20;
-            let t = Instant::now();
-            let mut cubes = 0;
-            for _ in 0..reps {
-                cubes = black_box(sim.build_instances(0.5));
-            }
-            let build_ms = t.elapsed().as_secs_f64() * 1e3 / reps as f64;
-
-            let cells = (n * n * n) as f64;
-            println!(
-                "{:>4} {:>16} {:>9.3} {:>9.1} {:>11} {:>11} {:>10.3}",
-                n,
-                name,
-                secs * 1e3,
-                cells / secs / 1e6,
-                alive,
-                cubes,
-                build_ms
-            );
+    for &(d, n, view) in cases {
+        let mut sim = NdSim::new(d, n, 1);
+        let k = moore(d) as u32;
+        sim.set_rule_ranges(&[(k * 3 / 13, k * 4 / 13)], &[(k * 2 / 13, k * 5 / 13)]);
+        sim.randomize(0.3, SHAPE_SOUP, 2);
+        let mut disp = Display::new(&sim, view, 96);
+        let reps = (40_000_000 / sim.len()).clamp(3, 200);
+        for _ in 0..3 {
+            sim.step();
         }
-    }
-
-    println!("\n== separable vs naive (same seed, same generations) ==");
-    for &n in &[32usize, 64, 96] {
-        let (_, birth, survive) = rules[0];
-        let mut fast = make(n, birth, survive);
-        let mut slow = make(n, birth, survive);
-        let steps = (3_000_000 / (n * n * n)).clamp(4, 40);
-        let t_fast = time_steps(&mut fast, steps, false);
-        let t_slow = time_steps(&mut slow, steps, true);
+        let step = time(reps, || sim.step());
+        let show = time(reps, || disp.update(&sim, true));
+        let name = ["direct", "history", "slice", "shadow", "unfold"][view as usize];
         println!(
-            "n={:>3}: naive {:>8.3} ms  separable {:>8.3} ms  speed-up {:>5.2}x",
+            "{:>3} {:>5} {:>9} {:>9.3} {:>10.3} {:>10.0}  {name}",
+            d,
             n,
-            t_slow * 1e3,
-            t_fast * 1e3,
-            t_slow / t_fast
+            sim.len(),
+            step,
+            show,
+            sim.len() as f64 / step / 1000.0
         );
+    }
+    for cap in [12_000, 30_000, 60_000] {
+        let t = Instant::now();
+        let mut h = HyperSim::new(cap, 1);
+        let build = t.elapsed().as_secs_f64() * 1000.0;
+        let k = h.slots() as u32;
+        h.set_rule_ranges(&[(k / 5, k / 4)], &[(k / 8, k / 3)]);
+        h.randomize(0.3, 99.0, 3);
+        let step = time(20, || h.step());
+        println!("H3 cap {cap}: build {build:.0} ms, step + flow + draw list {step:.2} ms ({} usable cells)", h.interior());
     }
 }
