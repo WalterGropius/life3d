@@ -1,7 +1,7 @@
 /* Drives the built page in headless Chromium.
  *   node --test tests/page.test.cjs                 # tests dist/life3d.html
  *   LIFE_HTML=other.html node --test tests/page.test.cjs
- * Needs Playwright with Chromium (npm install --no-save playwright && npx playwright install chromium). */
+ * Needs Playwright with Chromium: npm install && npx playwright install chromium */
 'use strict';
 const { describe, test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -216,10 +216,3 @@ test('sound: a changing world plays notes of the scale, a still one is silent', 
 });
 
 }); // describe
-
-test('dist and deploy are built from web/', () => {
-  const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), 'utf8');
-  const dist = read('dist', 'life3d.html');
-  assert.ok(dist.includes(read('web', 'app.js')), 'dist/life3d.html is stale: run python3 build.py');
-  assert.equal(read('deploy', 'index.html'), dist);
-});

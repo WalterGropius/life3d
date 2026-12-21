@@ -6,15 +6,28 @@ compiled to WebAssembly and driven from a single HTML page that renders with
 WebGL2. The flow colouring, flow haze, particle trails, boids, foam and life
 support come from the 2D *Life Flow* page and are carried over to 3D.
 
+![3D, a 2D world with its past below it, 4D, and hyperbolic space from outside and inside](docs/life.gif)
+
 ## Run it
 
+The built page is in the repository, so a clone (or just that one file) is enough:
+
 ```bash
-python3 build.py          # cargo build --release --target wasm32-unknown-unknown, then bundle
+git clone https://github.com/WalterGropius/life3d && cd life3d
 open dist/life3d.html     # self-contained: the wasm is embedded, no server needed
 ```
 
-Requires a Rust toolchain with the `wasm32-unknown-unknown` target
-(`rustup target add wasm32-unknown-unknown`) and Python 3. The core has no
+(`xdg-open` on Linux, `start` on Windows, or drag it into a browser.) It needs
+WebGL2 and WebAssembly SIMD, which every current browser has.
+
+To build it from source:
+
+```bash
+python3 build.py          # cargo build --release --target wasm32-unknown-unknown, then bundle
+```
+
+That takes Python 3 and Rust from [rustup](https://rustup.rs), which reads
+`rust-toolchain.toml` and fetches the wasm target by itself. The core has no
 dependencies. URL parameters pick the start: `?d=5&view=unfold&color=speed`,
 `?space=h&view=inside`.
 
@@ -146,11 +159,16 @@ Settings persist in `localStorage`. `window.__life` is a console handle.
   shader.
 - `build.py`: builds the wasm and inlines it into `dist/life3d.html`.
   `deploy/index.html` is a copy.
+- `docs/gif.cjs`: records the picture at the top.
 
 ## Tests and benchmarks
 
 ```bash
 cargo test --release                       # separable == naive in 1–11D, views, flow, honeycomb geometry
+npm install && npx playwright install chromium   # once, for the browser tests
+npm test                                   # the built page in headless Chromium, default rules, dist up to date
+npm run bench                              # time and garbage per frame of the page
+npm run gif                                # record docs/life.gif (needs ffmpeg)
 cargo run --release --example bench       # step and display time per space and view
 cargo run --release --example search 5    # rule search: D (Moore), vD (von Neumann), h, hf
 ```
@@ -160,20 +178,31 @@ Linux container. "display" means flow, voxels and the draw list.
 
 | D | side | cells | step | display | view |
 | --- | --- | --- | --- | --- | --- |
-| 1 | 1024 | 1,024 | 0.002 ms | 0.33 ms | history |
-| 2 | 160 | 25,600 | 0.11 ms | 11.0 ms | history (160×160×96) |
-| 3 | 96 | 884,736 | 6.9 ms | 19.3 ms | direct |
-| 3 | 160 | 4,096,000 | 28.0 ms | 78.5 ms | direct |
-| 4 | 24 | 331,776 | 2.1 ms | 2.7 / 6.9 ms | shadow / unfold |
-| 6 | 8 | 262,144 | 0.66 ms | 0.10 ms | shadow |
-| 9 | 4 | 262,144 | 0.97 ms | 0.14 ms | shadow |
-| 11 | 4 | 4,194,304 | 57 ms | 2.0 / 21 ms | shadow / unfold |
+| 1 | 1024 | 1,024 | 0.002 ms | 0.13 ms | history |
+| 2 | 160 | 25,600 | 0.04 ms | 4.3 ms | history (160×160×96) |
+| 3 | 96 | 884,736 | 1.6 ms | 7.6 ms | direct |
+| 3 | 160 | 4,096,000 | 8.2 ms | 24.6 ms | direct |
+| 4 | 24 | 331,776 | 0.56 ms | 1.4 / 2.7 ms | shadow / unfold |
+| 6 | 8 | 262,144 | 0.56 ms | 0.11 ms | shadow |
+| 9 | 4 | 262,144 | 0.76 ms | 0.15 ms | shadow |
+| 11 | 4 | 4,194,304 | 35 ms | 2.8 / 17 ms | shadow / unfold |
 
 | H³ region | usable cells | build | step + flow + draw list |
 | --- | --- | --- | --- |
-| 12k | 3,327 | 79 ms | 2.6 ms |
-| 30k | 8,439 | 356 ms | 8.4 ms |
-| 60k | 16,739 | 1.25 s | 22.9 ms |
+| 12k | 3,327 | 76 ms | 1.8 ms |
+| 30k | 8,439 | 259 ms | 4.6 ms |
+| 60k | 16,739 | 530 ms | 7.8 ms |
+
+What a frame costs the page (`npm run bench`: headless Chromium in the same
+container, drawing itself left out, mean over 240 frames):
+
+| Scene | ms / frame | garbage / frame |
+| --- | --- | --- |
+| 3D 96³, 10 gen/s | 2.3 | 14 kB |
+| 3D 160³, 10 gen/s | 8.9 | 13 kB |
+| 3D 32³, trail count at its maximum (×16) | 2.4 | 13 kB |
+| 3D 96³, boids | 5.7 | 6 kB |
+| H³ 30k | 1.6 | 16 kB |
 
 The page steps at most 28 ms of simulation per frame and drops any backlog, so
 big grids run slower but stay responsive.

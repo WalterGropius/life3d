@@ -1,0 +1,13 @@
+{
+  "name": "life3d",
+  "private": true,
+  "description": "Only for the browser tests: the page itself has no dependencies",
+  "scripts": {
+    "test": "node --test tests/*.test.cjs",
+    "bench": "node tests/bench.cjs",
+    "gif": "node docs/gif.cjs"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}
