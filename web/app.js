@@ -498,6 +498,7 @@ void main() {
 }`;
 
   // Particle trails: one instanced quad per segment, widened in screen space so any width works.
+  // The buffer is a ring of uLen frames with uCount segments each; the segment's frame gives its fade.
   const TRAIL_VS = `#version 300 es
 precision highp float;
 precision highp int;
@@ -508,12 +509,15 @@ layout(location = 3) in vec4 aVelA;
 uniform mat4 uVP;
 uniform vec2 uRes;
 uniform float uWidth, uGain;
+uniform int uHead, uLen, uCount;
 ${COLOR_GLSL}
 out vec4 vC; out float vSide; out float vHW;
 void main() {
   vC = vec4(0.0); vSide = 0.0; vHW = 0.0;
   vec4 A = uVP * vec4(aP0, 1.0), B = uVP * vec4(aP1, 1.0);
-  if (aVelA.w <= 0.0 || A.w < 0.05 || B.w < 0.05) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  int back = (uHead - gl_InstanceID / uCount + uLen) % uLen;
+  float a = aVelA.w * (1.0 - float(back) / float(uLen - 1));
+  if (a <= 0.0 || A.w < 0.05 || B.w < 0.05) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   vec2 sa = A.xy / A.w * 0.5 * uRes, sb = B.xy / B.w * 0.5 * uRes, d = sb - sa;
   float len = length(d);
   vec2 dir = len > 1e-3 ? d / len : vec2(1.0, 0.0), nr = vec2(-dir.y, dir.x);
@@ -522,7 +526,7 @@ void main() {
   vSide = aCorner.y * h;
   int mode = uColor >= 3 && uColor != 7 ? 0 : uColor;
   vec3 c = mode == 7 ? vec3(0.8) : flowCol(aVelA.xyz, true, mode);
-  vC = vec4(c, 1.0) * aVelA.w * uGain * min(uWidth, 1.0) * smoothstep(0.02, 0.25, length(aVelA.xyz) / uRef);
+  vC = vec4(c, 1.0) * a * uGain * min(uWidth, 1.0) * smoothstep(0.02, 0.25, length(aVelA.xyz) / uRef);
   vec4 clip = mix(A, B, aCorner.x);
   vec2 pix = mix(sa, sb, aCorner.x) + dir * (aCorner.x - 0.5) + nr * vSide;
   gl_Position = vec4(pix / (0.5 * uRes) * clip.w, clip.z, clip.w);
@@ -989,17 +993,14 @@ void main() { fragColor = uCol; }`;
     function unfoldInv(v, P, n) {
       let r = v;
       let c = 0;
-      let mult = 1;
-      const levels = P.filter((p, i) => i === 0 || p > 0).length;
-      const digits = [];
-      for (let l = levels - 1; l >= 0; l--) {
+      for (let l = 3; l >= 0; l--) {
+        if (P[l] === 0) continue;   // fewer than four levels on this axis
         const d = Math.floor(r / P[l]);
         if (d < 0 || d >= n) return -1;
         r -= d * P[l];
         if (l > 0 && r >= n * P[l - 1] + 1e-6) return -1;
-        digits[l] = d;
+        c = c * n + d;
       }
-      for (let l = 0; l < levels; l++) { c += digits[l] * mult; mult *= n; }
       return c;
     }
 
@@ -1052,9 +1053,13 @@ void main() { fragColor = uCol; }`;
       if (t0 > t1) return NO_HOVER;
       let place = -1;
       for (let t = t0; t <= t1; t += 0.2) {
-        const c = [0, 1, 2].map((a) => unfoldInv(ray.o[a] + ray.d[a] * t + w.ext[a] / 2, w.P[a], w.n));
-        if (c.some((v) => v < 0)) continue;
-        const lin = c[0] + w.dims[0] * (c[1] + w.dims[1] * c[2]);
+        const x = unfoldInv(ray.o[0] + ray.d[0] * t + w.ext[0] / 2, w.P[0], w.n);
+        if (x < 0) continue;
+        const y = unfoldInv(ray.o[1] + ray.d[1] * t + w.ext[1] / 2, w.P[1], w.n);
+        if (y < 0) continue;
+        const z = unfoldInv(ray.o[2] + ray.d[2] * t + w.ext[2] / 2, w.P[2], w.n);
+        if (z < 0) continue;
+        const lin = x + w.dims[0] * (y + w.dims[1] * z);
         if (vol[lin]) return { place, hit: lin };
         place = lin;
       }
@@ -1169,7 +1174,7 @@ void main() { fragColor = uCol; }`;
     }
 
     // ======================================================== particles: flow trails and boids
-    const PT = { n: 0, x: null, y: null, z: null, vx: null, vy: null, vz: null, life: null, age: null, hist: null, histV: null, head: 0, K: 0, ok: false };
+    const PT = { n: 0, x: null, y: null, z: null, vx: null, vy: null, vz: null, life: null, age: null, px: null, py: null, pz: null, pa: null, seg: null, head: 0, K: 0, ok: false };
     const BOID = { R: 2.6, Rs: 0.9, kF: 0.3, kA: 0.14, kC: 0.02, kS: 0.07, cruise: 0.26, vmin: 0.1, vmax: 0.9, maxNb: 10, maxScan: 48 };
     const trailMult = () => 0.25 * Math.pow(64, state.trailN);
     const trailsPossible = () => world && world.kind === 'nd' && world.flowScale > 0;
@@ -1189,12 +1194,13 @@ void main() { fragColor = uCol; }`;
       const old = keep && PT.n ? { ...PT } : null;
       PT.n = n; PT.K = K; PT.head = 0;
       for (const k of ['x', 'y', 'z', 'vx', 'vy', 'vz', 'life', 'age']) PT[k] = new Float32Array(n);
-      PT.hist = new Float32Array(n * K * 3);
-      PT.histV = new Float32Array(n * K * 4);
+      for (const k of ['px', 'py', 'pz', 'pa']) PT[k] = new Float32Array(n);   // where the last segment ended
+      PT.seg = new Float32Array(n * 10);
+      gl.bindBuffer(gl.ARRAY_BUFFER, trailB.buf);
+      gl.bufferData(gl.ARRAY_BUFFER, n * K * 40, gl.DYNAMIC_DRAW);   // zeros: nothing drawn yet
       const m = old ? Math.min(old.n, n) : 0;
       for (const k of ['x', 'y', 'z', 'vx', 'vy', 'vz', 'life', 'age']) if (m) PT[k].set(old[k].subarray(0, m));
       for (let k = m; k < n; k++) { spawn(k, null); PT.age[k] = -Math.random() * 2; }
-      for (let k = 0; k < n; k++) fillHistory(k);
     }
     function fieldIndex(x, y, z) {   // positions are f32, so one just below the side can round up to it
       const f = world.fdims;
@@ -1207,7 +1213,7 @@ void main() { fragColor = uCol; }`;
         x = Math.random() * f[0]; y = Math.random() * f[1]; z = Math.random() * f[2];
         if (!vel) break;
         const i = fieldIndex(x, y, z);
-        if (Math.hypot(vel[0][i], vel[1][i], vel[2][i]) > 0.06) break;
+        if (vel[0][i] ** 2 + vel[1][i] ** 2 + vel[2][i] ** 2 > 0.06 ** 2) break;
       }
       PT.x[k] = x; PT.y[k] = y; PT.z[k] = z;
       PT.life[k] = 1.2 + Math.random() * 3 + (state.boids ? 6 + Math.random() * 10 : 0);
@@ -1218,30 +1224,24 @@ void main() { fragColor = uCol; }`;
       PT.vy[k] = (i >= 0 ? vel[1][i] : 0) + (f[1] > 1 ? Math.cos(b) * BOID.cruise : 0);
       PT.vz[k] = (i >= 0 ? vel[2][i] : 0) + (f[2] > 1 ? Math.sin(b) * Math.sin(a) * BOID.cruise : 0);
     }
+    // Unfolded: continuous position inside a block, the integer part through the layout and the fraction added.
+    function blockPos(d, a) {
+      const w = world;
+      const c = Math.floor(d + 0.5);
+      return digitsPos(clamp(c, 0, w.dims[a] - 1), w.P[a], w.n) + d - c + 0.5 - w.ext[a] / 2;
+    }
     function particleWorld(x, y, z, out, o) {
       const w = world;
       const s = w.flowScale;
       const dx = x * s - 0.5, dz = z * s - 0.5;
       const dy = w.viewName === 'history' ? w.dims[1] - 1 + 0.35 : y * s - 0.5;
       if (w.unfold) {
-        // Continuous position inside a block: integer part through the layout, fraction added.
-        const fx = Math.floor(dx + 0.5), fy = Math.floor(dy + 0.5), fz = Math.floor(dz + 0.5);
-        const p = voxelWorld(clamp(fx, 0, w.dims[0] - 1), clamp(fy, 0, w.dims[1] - 1), clamp(fz, 0, w.dims[2] - 1));
-        out[o] = p[0] + dx + 0.5 - fx - 0.5; out[o + 1] = p[1] + dy + 0.5 - fy - 0.5; out[o + 2] = p[2] + dz + 0.5 - fz - 0.5;
+        out[o] = blockPos(dx, 0); out[o + 1] = blockPos(dy, 1); out[o + 2] = blockPos(dz, 2);
         return;
       }
       out[o] = dx + 0.5 - w.ext[0] / 2;
       out[o + 1] = dy + 0.5 - w.ext[1] / 2;
       out[o + 2] = dz + 0.5 - w.ext[2] / 2;
-    }
-    function fillHistory(k) {
-      const K = PT.K;
-      const tmp = [0, 0, 0];
-      particleWorld(PT.x[k], PT.y[k], PT.z[k], tmp, 0);
-      for (let j = 0; j < K; j++) {
-        PT.hist.set(tmp, (k * K + j) * 3);
-        PT.histV[(k * K + j) * 4 + 3] = 0;
-      }
     }
     // Boids in 3D: steer by the flow under each particle plus alignment, cohesion and separation.
     let bHead = new Int32Array(1), bNext = new Int32Array(1);
@@ -1263,10 +1263,10 @@ void main() { fragColor = uCol; }`;
       const h = Math.min(dtg, 1);
       for (let k = 0; k < n; k++) {
         const x = PT.x[k], y = PT.y[k], z = PT.z[k];
-        const c0 = [bi(x, 0), bi(y, 1), bi(z, 2)];
+        const c0 = bi(x, 0), c1 = bi(y, 1), c2 = bi(z, 2);
         let cnt = 0, ax = 0, ay = 0, az = 0, cx = 0, cy = 0, cz = 0, sx = 0, sy = 0, sz = 0, scan = 0;
         search: for (let dz = -1; dz <= 1; dz++) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-          const gx = (c0[0] + dx + g[0]) % g[0], gy = (c0[1] + dy + g[1]) % g[1], gz = (c0[2] + dz + g[2]) % g[2];
+          const gx = (c0 + dx + g[0]) % g[0], gy = (c1 + dy + g[1]) % g[1], gz = (c2 + dz + g[2]) % g[2];
           for (let j = bHead[gx + g[0] * (gy + g[1] * gz)]; j >= 0; j = bNext[j]) {
             if (j === k) continue;
             if (++scan > BOID.maxScan) break search;
@@ -1280,8 +1280,9 @@ void main() { fragColor = uCol; }`;
         }
         const i = fieldIndex(x, y, z);
         const fx = vel[0][i], fy = vel[1][i], fz = vel[2][i];
-        const jit = () => (Math.random() - 0.5) * 0.05;
-        let gx = fx * BOID.kF + sx * BOID.kS + jit(), gy = fy * BOID.kF + sy * BOID.kS + jit(), gz = fz * BOID.kF + sz * BOID.kS + jit();
+        let gx = fx * BOID.kF + sx * BOID.kS + (Math.random() - 0.5) * 0.05;
+        let gy = fy * BOID.kF + sy * BOID.kS + (Math.random() - 0.5) * 0.05;
+        let gz = fz * BOID.kF + sz * BOID.kS + (Math.random() - 0.5) * 0.05;
         if (cnt) {
           gx += (ax / cnt - PT.vx[k]) * BOID.kA + (cx / cnt) * BOID.kC;
           gy += (ay / cnt - PT.vy[k]) * BOID.kA + (cy / cnt) * BOID.kC;
@@ -1290,7 +1291,7 @@ void main() { fragColor = uCol; }`;
         let vx = PT.vx[k] + gx * h, vy = PT.vy[k] + gy * h, vz = PT.vz[k] + gz * h;
         if (f[1] === 1) vy = 0;
         if (f[2] === 1) vz = 0;
-        const sp = Math.hypot(vx, vy, vz) || 1e-6, target = BOID.cruise + Math.hypot(fx, fy, fz) * 0.6;
+        const sp = Math.sqrt(vx * vx + vy * vy + vz * vz) || 1e-6, target = BOID.cruise + Math.sqrt(fx * fx + fy * fy + fz * fz) * 0.6;
         const ns = clamp(sp + (target - sp) * Math.min(1, 0.15 * h), BOID.vmin, BOID.vmax);
         PT.vx[k] = (vx / sp) * ns; PT.vy[k] = (vy / sp) * ns; PT.vz[k] = (vz / sp) * ns;
       }
@@ -1305,58 +1306,39 @@ void main() { fragColor = uCol; }`;
       if (state.boids) flock(gps * dt, vel);
       const K = PT.K;
       PT.head = (PT.head + 1) % K;
-      const tmp = [0, 0, 0];
+      const pos = [PT.x, PT.y, PT.z], from = state.boids ? [PT.vx, PT.vy, PT.vz] : null;
+      const { px, py, pz, pa, age, life: left, seg: S } = PT;
+      const at = [0, 0, 0];
+      const sc = gps * dt;
       for (let k = 0; k < PT.n; k++) {
         const i = fieldIndex(PT.x[k], PT.y[k], PT.z[k]);
-        const fx = vel[0][i], fy = vel[1][i], fz = vel[2][i];
-        const vx = state.boids ? PT.vx[k] : fx, vy = state.boids ? PT.vy[k] : fy, vz = state.boids ? PT.vz[k] : fz;
-        const sc = gps * dt;
-        let x = PT.x[k] + vx * sc, y = PT.y[k] + vy * sc, z = PT.z[k] + vz * sc;
-        let jump = false;
-        const wrapAxis = (v, a) => {
-          if (per && f[a] > 1) {   // unfolded: wrap inside the block
-            const b = Math.floor(PT[['x', 'y', 'z'][a]][k] / per) * per;
-            let l = v - b;
-            if (l < 0 || l >= per) { l = ((l % per) + per) % per; jump = true; }
-            return b + l;
-          }
-          if (v < 0 || v >= f[a]) { jump = true; return ((v % f[a]) + f[a]) % f[a]; }
-          return v;
-        };
-        x = wrapAxis(x, 0); y = f[1] > 1 ? wrapAxis(y, 1) : 0; z = f[2] > 1 ? wrapAxis(z, 2) : 0;
-        PT.age[k] += dt;
-        const sp = Math.hypot(fx, fy, fz);
-        PT.life[k] -= dt * (state.boids ? 1 : sp < 0.04 ? 3 : 1);
-        if (PT.life[k] <= 0) { spawn(k, vel); x = PT.x[k]; y = PT.y[k]; z = PT.z[k]; jump = true; }
-        PT.x[k] = x; PT.y[k] = y; PT.z[k] = z;
-        const a = jump || PT.age[k] < 0 ? 0 : Math.min(1, PT.age[k] / 0.4, PT.life[k] / 0.6);
-        const o = k * K + PT.head;
-        particleWorld(x, y, z, tmp, 0);
-        PT.hist.set(tmp, o * 3);
-        PT.histV[o * 4] = vx; PT.histV[o * 4 + 1] = vy; PT.histV[o * 4 + 2] = vz; PT.histV[o * 4 + 3] = a;
-      }
-      // Segments, newest first, fading along the trail.
-      const segs = PT.n * (K - 1);
-      if (!PT.seg || PT.seg.length < segs * 10) PT.seg = new Float32Array(segs * 10);
-      const S = PT.seg;
-      let s = 0;
-      for (let k = 0; k < PT.n; k++) {
-        const base = k * K;
-        for (let j = 0; j < K - 1; j++) {
-          const i1 = base + ((PT.head - j + K) % K);
-          const i0 = base + ((PT.head - j - 1 + K) % K);
-          const a1 = PT.histV[i1 * 4 + 3];
-          const a0 = PT.histV[i0 * 4 + 3];
-          const fade = (1 - j / (K - 1)) * Math.min(a0, a1);
-          S[s] = PT.hist[i0 * 3]; S[s + 1] = PT.hist[i0 * 3 + 1]; S[s + 2] = PT.hist[i0 * 3 + 2];
-          S[s + 3] = PT.hist[i1 * 3]; S[s + 4] = PT.hist[i1 * 3 + 1]; S[s + 5] = PT.hist[i1 * 3 + 2];
-          S[s + 6] = PT.histV[i1 * 4]; S[s + 7] = PT.histV[i1 * 4 + 1]; S[s + 8] = PT.histV[i1 * 4 + 2];
-          S[s + 9] = a1 > 0 && a0 > 0 ? fade : 0;
-          s += 10;
+        const o = k * 10;
+        let jump = false, sp2 = 0;
+        for (let a = 0; a < 3; a++) {
+          const flow = vel[a][i], v = from ? from[a][k] : flow;
+          sp2 += flow * flow;
+          S[o + 6 + a] = v;
+          if (f[a] === 1) { pos[a][k] = 0; continue; }
+          const len = per || f[a];   // unfolded: wrap inside the block
+          const b = per ? Math.floor(pos[a][k] / per) * per : 0;
+          let l = pos[a][k] + v * sc - b;
+          if (l < 0 || l >= len) { l = ((l % len) + len) % len; jump = true; }
+          pos[a][k] = b + l;
         }
+        age[k] += dt;
+        left[k] -= dt * (state.boids ? 1 : sp2 < 0.04 ** 2 ? 3 : 1);
+        if (left[k] <= 0) { spawn(k, vel); jump = true; }
+        // One new segment per particle, from where the last one ended.
+        const alpha = jump || age[k] < 0 ? 0 : Math.min(1, age[k] / 0.4, left[k] / 0.6);
+        particleWorld(PT.x[k], PT.y[k], PT.z[k], at, 0);
+        S[o] = px[k]; S[o + 1] = py[k]; S[o + 2] = pz[k];
+        S[o + 3] = px[k] = at[0]; S[o + 4] = py[k] = at[1]; S[o + 5] = pz[k] = at[2];
+        S[o + 9] = Math.max(0, Math.min(alpha, pa[k]));
+        pa[k] = alpha;
       }
-      upload(trailB, S.subarray(0, s));
-      return segs;
+      gl.bindBuffer(gl.ARRAY_BUFFER, trailB.buf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, PT.head * PT.n * 40, S);
+      return PT.n * K;
     }
 
     // ======================================================== input
@@ -1822,6 +1804,7 @@ void main() { fragColor = uCol; }`;
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         gl.uniform1f(u.uWidth, state.trailW * dpr);
         gl.uniform1f(u.uGain, state.cells ? 0.8 : 1.1);
+        gl.uniform1i(u.uHead, PT.head); gl.uniform1i(u.uLen, PT.K); gl.uniform1i(u.uCount, PT.n);
         setColorUniforms(u, view);
         gl.bindVertexArray(trailVA);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, PT.segCount);

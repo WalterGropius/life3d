@@ -40,12 +40,16 @@ fn main() {
         sim.set_rule_ranges(&[(k * 3 / 13, k * 4 / 13)], &[(k * 2 / 13, k * 5 / 13)]);
         sim.randomize(0.3, SHAPE_SOUP, 2);
         let mut disp = Display::new(&sim, view, 96);
-        let reps = (40_000_000 / sim.len()).clamp(3, 200);
+        let reps = (40_000_000 / sim.len()).clamp(8, 200);
         for _ in 0..3 {
             sim.step();
         }
-        let step = time(reps, || sim.step());
-        let show = time(reps, || disp.update(&sim, true));
+        // Alternate, so that every display update sees a changed grid as it does in the page.
+        let (mut step, mut show) = (0.0, 0.0);
+        for _ in 0..reps {
+            step += time(1, || sim.step()) / reps as f64;
+            show += time(1, || disp.update(&sim, true)) / reps as f64;
+        }
         let name = ["direct", "history", "slice", "shadow", "unfold"][view as usize];
         println!(
             "{:>3} {:>5} {:>9} {:>9.3} {:>10.3} {:>10.0}  {name}",
@@ -64,7 +68,10 @@ fn main() {
         let k = h.slots() as u32;
         h.set_rule_ranges(&[(k / 5, k / 4)], &[(k / 8, k / 3)]);
         h.randomize(0.3, 99.0, 3);
-        let step = time(20, || h.step());
+        let step = time(20, || {
+            h.step();
+            h.refresh();
+        });
         println!("H3 cap {cap}: build {build:.0} ms, step + flow + draw list {step:.2} ms ({} usable cells)", h.interior());
     }
 }

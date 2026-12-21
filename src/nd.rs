@@ -176,6 +176,9 @@ pub struct NdSim {
     /// birth[k] / survive[k]: does a count of k live neighbours trigger the rule? Length 3^d.
     birth: Vec<u8>,
     survive: Vec<u8>,
+    /// Both in one table for `step`, indexed by the sum that includes the cell
+    /// itself: first the dead half, then the living one. 255 = alive next.
+    rule: Vec<u8>,
     alive: usize,
     generation: u32,
     rng: Rng,
@@ -202,6 +205,7 @@ impl NdSim {
             von_neumann: false,
             birth: vec![0; k],
             survive: vec![0; k],
+            rule: vec![0; 2 * (k + 1)],
             alive: 0,
             generation: 0,
             rng: Rng::new(seed),
@@ -247,28 +251,25 @@ impl NdSim {
                 }
             }
         }
+        let (dead, live) = self.rule.split_at_mut(k + 1);
+        for c in 0..k {
+            dead[c] = self.birth[c] * 255;
+            live[c + 1] = self.survive[c] * 255;
+        }
     }
 
     pub fn step(&mut self) {
         let (d, n) = (self.d, self.n);
-        let (birth, survive) = (&self.birth, &self.survive);
+        let (dead, live) = self.rule.split_at(self.rule.len() / 2);
         let cur = &self.cur;
         let nxt = &mut self.nxt;
         let mut alive = 0usize;
         macro_rules! apply {
             ($tot:expr) => {
                 for ((o, &c), &t) in nxt.iter_mut().zip(cur.iter()).zip($tot.iter()) {
-                    let live = c != 0;
-                    let nb = t as usize - live as usize;
-                    let ok = if live { survive[nb] } else { birth[nb] };
-                    let v = if ok == 0 {
-                        0
-                    } else if live {
-                        c.saturating_add(1)
-                    } else {
-                        1
-                    };
-                    alive += (v != 0) as usize;
+                    let ok = if c != 0 { live } else { dead }[t as usize];
+                    let v = c.saturating_add(1) & ok;
+                    alive += (ok != 0) as usize;
                     *o = v;
                 }
             };

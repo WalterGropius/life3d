@@ -48,9 +48,11 @@ const HAZE_MIN: f32 = 0.05;
 const HAZE_CAP: usize = 400_000;
 const FLOW_BUDGET: usize = 160_000;
 
+/// Hundredths, rounded, as an i8 in a byte. By hand: f32::round is a slow call in wasm.
 #[inline]
-fn q8(v: f32) -> u32 {
-    ((v * 100.0).round().clamp(-127.0, 127.0) as i32 as u8) as u32
+pub fn q8(v: f32) -> u32 {
+    let h = (v * 100.0).clamp(-127.0, 127.0);
+    ((h + 0.5f32.copysign(h)) as i32 as u8) as u32
 }
 
 #[inline]
@@ -149,6 +151,22 @@ fn diffuse(v: &mut Vec<f32>, t: &mut Vec<f32>, acc: &mut Vec<f32>, dims: [usize;
     std::mem::swap(v, acc);
 }
 
+/// Append the cubes of one row that are `on` (0 or 1 each) to `out`, eight
+/// flags at a time: testing them one by one costs a wrong guess every few cells.
+#[inline]
+fn collect(on: &[u8], level: &[u8], bits: u32, flow: &impl Fn(usize) -> u32, i0: usize, out: &mut Vec<u32>) {
+    for (k, part) in on.chunks(8).enumerate() {
+        let mut flags = [0u8; 8];
+        flags[..part.len()].copy_from_slice(part);
+        let mut flags = u64::from_le_bytes(flags);
+        while flags != 0 {
+            let x = 8 * k + flags.trailing_zeros() as usize / 8;
+            out.extend_from_slice(&[(i0 + x) as u32 | ((level[x] as u32) << LEVEL_SHIFT) | bits, flow(x)]);
+            flags &= flags - 1;
+        }
+    }
+}
+
 pub struct Display {
     pub view: u32,
     d: usize,
@@ -183,6 +201,11 @@ pub struct Display {
     pub n_live: usize,
     pub n_dying: usize,
     pub haze: Vec<u32>,
+    /// Draw list out of date: rebuild it with (true) or without the dying cubes.
+    stale: Option<bool>,
+    /// Flow word per flow sample, and the dying cubes: scratch for `build`.
+    fwords: Vec<u32>,
+    dying: Vec<u32>,
     pub pick_hit: i32,
     pub pick_place: i32,
 }
@@ -289,6 +312,9 @@ impl Display {
             n_live: 0,
             n_dying: 0,
             haze: Vec::new(),
+            stale: None,
+            fwords: vec![0; flen],
+            dying: Vec::new(),
             pick_hit: -1,
             pick_place: -1,
         };
@@ -334,7 +360,8 @@ impl Display {
         self.fill_rho();
         self.level_rho();
         self.prev.copy_from_slice(&self.vol);
-        self.build(false);
+        self.stale = Some(false);
+        self.refresh();
     }
 
     /// Make the two older densities equal to the current one: nothing has moved.
@@ -347,7 +374,16 @@ impl Display {
 
     /// Call after every step (`advance` true) or edit (`advance` false).
     pub fn update(&mut self, sim: &NdSim, advance: bool) {
-        std::mem::swap(&mut self.prev, &mut self.vol);
+        self.absorb(sim, advance);
+        self.refresh();
+    }
+
+    /// `update` without the draw list, which waits for `refresh`: several steps
+    /// or edits in one frame only need the last one's.
+    pub fn absorb(&mut self, sim: &NdSim, advance: bool) {
+        if self.view != VIEW_HISTORY {
+            std::mem::swap(&mut self.prev, &mut self.vol);
+        }
         if advance {
             self.ri = (self.ri + 1) % 3;
         }
@@ -359,14 +395,21 @@ impl Display {
         if self.view == VIEW_HISTORY {
             self.write_history_top();
         }
-        self.build(advance);
+        self.stale = Some(advance);
+    }
+
+    /// Bring `inst` and `haze` up to date.
+    pub fn refresh(&mut self) {
+        if let Some(with_dying) = self.stale.take() {
+            self.build(with_dying);
+        }
     }
 
     /// Move the SLICE view along hidden axis `a`. The density history restarts
     /// from the new section: the difference between two sections is not motion.
     pub fn set_slice(&mut self, sim: &NdSim, a: usize, value: usize) {
         self.slice[a] = value;
-        self.update(sim, false);
+        self.absorb(sim, false);
         self.level_rho();
     }
 
@@ -376,9 +419,7 @@ impl Display {
         let cur = &sim.cur;
         match self.view {
             VIEW_HISTORY => {
-                // vol was swapped into prev: start from it.
                 let [x, depth, z] = self.dims;
-                self.vol.copy_from_slice(&self.prev);
                 if advance && depth > 1 {
                     for zz in 0..z {
                         let base = zz * x * depth;
@@ -481,13 +522,26 @@ impl Display {
         let ys = if self.view == VIEW_HISTORY { dy - 1..dy } else { 0..dy };
         let mut rho = std::mem::take(&mut self.rho[self.ri]);
         rho.fill(0.0);
+        // Along a row, `run` display voxels at a time share a flow sample (or, projected, a row repeats).
+        let (fx, run) = (self.fdims[0], self.fscale);
         for z in 0..dz {
             for y in ys.clone() {
-                let row = dx * (y + dy * z);
-                for x in 0..dx {
-                    let v = self.vol[row + x];
-                    if v != 0 {
-                        rho[self.fidx(x, y, z)] += if shadow { v as f32 / LEVEL_CAP as f32 } else { 1.0 };
+                let row = &self.vol[dx * (y + dy * z)..][..dx];
+                let f0 = self.fidx(0, y, z);
+                let out = &mut rho[f0..f0 + fx];
+                if shadow {
+                    for (o, &v) in out.iter_mut().zip(row) {
+                        *o += v as f32 / LEVEL_CAP as f32;
+                    }
+                } else if run == 1 {
+                    for part in row.chunks_exact(fx) {
+                        for (o, &v) in out.iter_mut().zip(part) {
+                            *o += (v != 0) as u8 as f32;
+                        }
+                    }
+                } else {
+                    for (o, part) in out.iter_mut().zip(row.chunks(run)) {
+                        *o += part.iter().map(|&v| (v != 0) as u32).sum::<u32>() as f32;
                     }
                 }
             }
@@ -548,55 +602,62 @@ impl Display {
         }
     }
 
-    #[inline]
-    fn word_at(&self, lin: usize, x: usize, y: usize, z: usize) -> u32 {
-        if self.view == VIEW_HISTORY {
-            self.hist_word[lin]
-        } else {
-            let f = self.fidx(x, y, z);
-            word(self.vel[0][f], self.vel[1][f], self.vel[2][f], self.extra[lin])
-        }
-    }
-
     /// Rebuild the draw list (exposed cubes, then cubes that just died) and the haze list.
     fn build(&mut self, with_dying: bool) {
         let [dx, dy, dz] = self.dims;
         let [px, py, pz] = self.per;
         let (sy, sz) = (dx, dx * dy);
+        let history = self.view == VIEW_HISTORY;
+        let with_dying = with_dying && !history;
         let mut inst = std::mem::take(&mut self.inst);
+        let mut fwords = std::mem::take(&mut self.fwords);
+        let mut on = vec![0u8; dx];
         inst.clear();
-        let mut dying: Vec<u32> = Vec::new();
-        let vol = &self.vol;
-        let mut i = 0usize;
+        let mut dying = std::mem::take(&mut self.dying);
+        dying.clear();
+        let [vx, vy, vz] = &self.vel;
+        for (((o, &x), &y), &z) in fwords.iter_mut().zip(vx).zip(vy).zip(vz) {
+            *o = word(x, y, z, 0);
+        }
         for z in 0..dz {
             let lz = z % pz;
             let ez = lz == 0 || lz == pz - 1;
             for y in 0..dy {
                 let ly = y % py;
-                let ey = ly == 0 || ly == py - 1;
-                for x in 0..dx {
-                    let v = vol[i];
-                    if v != 0 {
-                        let lx = x % px;
-                        let exposed = ez
-                            || ey
-                            || lx == 0
-                            || lx == px - 1
-                            || vol[i - 1] == 0
-                            || vol[i + 1] == 0
-                            || vol[i - sy] == 0
-                            || vol[i + sy] == 0
-                            || vol[i - sz] == 0
-                            || vol[i + sz] == 0;
-                        if exposed {
-                            inst.push(i as u32 | ((v as u32) << LEVEL_SHIFT));
-                            inst.push(self.word_at(i, x, y, z));
-                        }
-                    } else if with_dying && self.view != VIEW_HISTORY && self.prev[i] != 0 {
-                        dying.push(i as u32 | ((self.prev[i].min(LEVEL_CAP) as u32) << LEVEL_SHIFT) | DYING_BIT);
-                        dying.push(self.word_at(i, x, y, z));
+                let edge = ez || ly == 0 || ly == py - 1;
+                let i0 = dx * (y + dy * z);
+                let cur = &self.vol[i0..i0 + dx];
+                // Everything at the edge of a block is exposed, so what lies beyond it does not matter.
+                let near = |di: isize| if edge { cur } else { &self.vol[i0.wrapping_add_signed(di)..][..dx] };
+                let (up, down) = (near(sy as isize), near(-(sy as isize)));
+                let (front, back) = (near(sz as isize), near(-(sz as isize)));
+                let f0 = self.fidx(0, y, z);
+                let fmap = &self.fmap[0][..dx];
+                let flow = |x: usize| {
+                    if history {
+                        self.hist_word[i0 + x]
+                    } else {
+                        fwords[f0 + fmap[x] as usize] | ((self.extra[i0 + x] as u32) << 24)
                     }
-                    i += 1;
+                };
+                for (((((o, &v), &a), &b), &c), &d) in on.iter_mut().zip(cur).zip(up).zip(down).zip(front).zip(back) {
+                    *o = ((v != 0) & (edge | (a == 0) | (b == 0) | (c == 0) | (d == 0))) as u8;
+                }
+                for ((o, &v), nb) in on[1..].iter_mut().zip(&cur[1..]).zip(cur.windows(3).map(|w| (w[0] == 0) | (w[2] == 0))) {
+                    *o |= ((v != 0) & nb) as u8;
+                }
+                for block in (0..dx).step_by(px) {
+                    for x in [block, block + px - 1] {
+                        on[x] = (cur[x] != 0) as u8;
+                    }
+                }
+                collect(&on, cur, 0, &flow, i0, &mut inst);
+                if with_dying {
+                    let prev = &self.prev[i0..i0 + dx];
+                    for ((o, &v), &p) in on.iter_mut().zip(cur).zip(prev) {
+                        *o = ((v == 0) & (p != 0)) as u8;
+                    }
+                    collect(&on, prev, DYING_BIT, &flow, i0, &mut dying);
                 }
             }
         }
@@ -604,6 +665,8 @@ impl Display {
         self.n_dying = dying.len() / 2;
         inst.extend_from_slice(&dying);
         self.inst = inst;
+        self.dying = dying;
+        self.fwords = fwords;
         self.build_haze();
     }
 
@@ -639,7 +702,7 @@ impl Display {
             let lin = cx + dx * (cy + dy * cz);
             let extra = if self.view == VIEW_HISTORY { 0 } else { self.extra[lin] };
             self.haze.push(lin as u32 | ((self.vol[lin] as u32) << LEVEL_SHIFT));
-            self.haze.push(word(vx[i], vy[i], vz[i], extra));
+            self.haze.push(self.fwords[i] | ((extra as u32) << 24));
         }
     }
 
@@ -844,6 +907,69 @@ mod tests {
             assert_ne!(disp.inst[2 * k] & DYING_BIT, 0);
         }
         assert!(disp.n_live > 0 && disp.n_live <= sim.alive());
+    }
+
+    /// Reference for `build`, one voxel at a time.
+    fn naive_list(q: &Display, with_dying: bool) -> Vec<u32> {
+        let [dx, dy, dz] = q.dims;
+        let (mut live, mut dying) = (Vec::new(), Vec::new());
+        for i in 0..dx * dy * dz {
+            let c = [i % dx, (i / dx) % dy, i / (dx * dy)];
+            let flow = if q.view == VIEW_HISTORY {
+                q.hist_word[i]
+            } else {
+                let f = q.fidx(c[0], c[1], c[2]);
+                word(q.vel[0][f], q.vel[1][f], q.vel[2][f], q.extra[i])
+            };
+            let exposed = (0..3).any(|a| {
+                let l = c[a] % q.per[a];
+                let st = [1, dx, dx * dy][a];
+                l == 0 || l == q.per[a] - 1 || q.vol[i - st] == 0 || q.vol[i + st] == 0
+            });
+            if q.vol[i] != 0 && exposed {
+                live.extend([i as u32 | ((q.vol[i] as u32) << LEVEL_SHIFT), flow]);
+            } else if q.vol[i] == 0 && q.prev[i] != 0 && with_dying && q.view != VIEW_HISTORY {
+                dying.extend([i as u32 | ((q.prev[i] as u32) << LEVEL_SHIFT) | DYING_BIT, flow]);
+            }
+        }
+        live.extend(dying);
+        live
+    }
+
+    #[test]
+    fn draw_list_matches_naive_in_every_view() {
+        let cases = [
+            (1usize, 64usize, VIEW_HISTORY),
+            (2, 24, VIEW_HISTORY),
+            (3, 20, VIEW_DIRECT),
+            (3, 70, VIEW_DIRECT), // coarse flow
+            (4, 9, VIEW_SLICE),
+            (4, 9, VIEW_SHADOW),
+            (4, 9, VIEW_UNFOLD),
+            (7, 4, VIEW_UNFOLD),
+            (9, 4, VIEW_UNFOLD), // projected flow
+        ];
+        for (d, n, view) in cases {
+            let mut sim = NdSim::new(d, n, 1);
+            sim.randomize(0.45, SHAPE_SOUP, 3);
+            lively(&mut sim);
+            let mut q = Display::new(&sim, view, 12);
+            for g in 0..5 {
+                // Several steps may share one draw list; an edit leaves no dying cubes.
+                sim.step();
+                q.absorb(&sim, true);
+                if g % 2 == 0 {
+                    sim.randomize(0.3 + 0.1 * g as f32, SHAPE_SOUP, g);
+                }
+                sim.step();
+                q.absorb(&sim, true);
+                q.refresh();
+                assert!(q.inst == naive_list(&q, true), "d={d} view={view} gen={g}");
+                sim.sparks(9);
+                q.update(&sim, false);
+                assert!(q.inst == naive_list(&q, false), "d={d} view={view} gen={g} edit");
+            }
+        }
     }
 
     #[test]

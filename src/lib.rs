@@ -134,7 +134,7 @@ pub extern "C" fn nd_set_rule(h: u32, nb: u32, ns: u32) {
 pub extern "C" fn nd_step(h: u32) {
     let w = nd(h);
     w.sim.step();
-    w.disp.update(&w.sim, true);
+    w.disp.absorb(&w.sim, true);
 }
 
 #[no_mangle]
@@ -168,7 +168,7 @@ pub extern "C" fn nd_paint(h: u32, lin: i32, radius: u32, on: u32, all_hidden: u
     let mut c = [0usize; MAX_DIM];
     if lin >= 0 && w.disp.sim_coord(lin as usize, &mut c) {
         w.sim.paint(&c[..w.sim.dim()], radius, on != 0, all_hidden != 0, fill);
-        w.disp.update(&w.sim, false);
+        w.disp.absorb(&w.sim, false);
     }
 }
 
@@ -179,7 +179,7 @@ pub extern "C" fn nd_paint_coord(h: u32, radius: u32, on: u32, all_hidden: u32, 
     let d = w.sim.dim();
     let c: Vec<usize> = scratch()[..d].iter().map(|&v| v as usize).collect();
     w.sim.paint(&c, radius, on != 0, all_hidden != 0, fill);
-    w.disp.update(&w.sim, false);
+    w.disp.absorb(&w.sim, false);
 }
 
 /// Random sim coordinates into scratch[0..d].
@@ -197,7 +197,7 @@ pub extern "C" fn nd_random_coord(h: u32) {
 pub extern "C" fn nd_sparks(h: u32, count: u32) {
     let w = nd(h);
     w.sim.sparks(count as usize);
-    w.disp.update(&w.sim, false);
+    w.disp.absorb(&w.sim, false);
 }
 
 #[no_mangle]
@@ -213,25 +213,31 @@ pub extern "C" fn nd_pick_place(h: u32) -> i32 {
     nd(h).disp.pick_place
 }
 
+/// The world with its draw list and haze up to date: steps and edits leave that to the readers below.
+fn drawn<'a>(h: u32) -> &'a mut Display {
+    let d = &mut nd(h).disp;
+    d.refresh();
+    d
+}
 #[no_mangle]
 pub extern "C" fn nd_inst_ptr(h: u32) -> u32 {
-    nd(h).disp.inst.as_ptr() as usize as u32
+    drawn(h).inst.as_ptr() as usize as u32
 }
 #[no_mangle]
 pub extern "C" fn nd_n_live(h: u32) -> u32 {
-    nd(h).disp.n_live as u32
+    drawn(h).n_live as u32
 }
 #[no_mangle]
 pub extern "C" fn nd_n_dying(h: u32) -> u32 {
-    nd(h).disp.n_dying as u32
+    drawn(h).n_dying as u32
 }
 #[no_mangle]
 pub extern "C" fn nd_haze_ptr(h: u32) -> u32 {
-    nd(h).disp.haze.as_ptr() as usize as u32
+    drawn(h).haze.as_ptr() as usize as u32
 }
 #[no_mangle]
 pub extern "C" fn nd_haze_len(h: u32) -> u32 {
-    (nd(h).disp.haze.len() / 2) as u32
+    (drawn(h).haze.len() / 2) as u32
 }
 
 // ---------------------------------------------------------------- hyperbolic
@@ -346,25 +352,31 @@ pub extern "C" fn hy_mat64_ptr(h: u32, k: u32) -> u32 {
     s.load_mat(k as usize);
     s.mat64.as_ptr() as usize as u32
 }
+/// The honeycomb with its draw list and haze up to date.
+fn hy_drawn<'a>(h: u32) -> &'a mut HyperSim {
+    let s = hy(h);
+    s.refresh();
+    s
+}
 #[no_mangle]
 pub extern "C" fn hy_inst_ptr(h: u32) -> u32 {
-    hy(h).inst.as_ptr() as usize as u32
+    hy_drawn(h).inst.as_ptr() as usize as u32
 }
 #[no_mangle]
 pub extern "C" fn hy_n_live(h: u32) -> u32 {
-    hy(h).n_live as u32
+    hy_drawn(h).n_live as u32
 }
 #[no_mangle]
 pub extern "C" fn hy_n_dying(h: u32) -> u32 {
-    hy(h).n_dying as u32
+    hy_drawn(h).n_dying as u32
 }
 #[no_mangle]
 pub extern "C" fn hy_haze_ptr(h: u32) -> u32 {
-    hy(h).haze.as_ptr() as usize as u32
+    hy_drawn(h).haze.as_ptr() as usize as u32
 }
 #[no_mangle]
 pub extern "C" fn hy_haze_len(h: u32) -> u32 {
-    (hy(h).haze.len() / 2) as u32
+    (hy_drawn(h).haze.len() / 2) as u32
 }
 
 #[cfg(test)]
