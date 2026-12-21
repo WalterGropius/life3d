@@ -32,8 +32,8 @@ pub extern "C" fn scratch_ptr() -> u32 {
 fn ranges(nb: u32, ns: u32) -> (Vec<(u32, u32)>, Vec<(u32, u32)>) {
     let s = scratch();
     let pair = |k: usize| (s[2 * k], s[2 * k + 1]);
-    let nb = (nb as usize).min(60);
-    let ns = (ns as usize).min(60);
+    let nb = (nb as usize).min(s.len() / 2);
+    let ns = (ns as usize).min(s.len() / 2 - nb);
     ((0..nb).map(pair).collect(), (nb..nb + ns).map(pair).collect())
 }
 
@@ -156,8 +156,7 @@ pub extern "C" fn nd_set_slice(h: u32, axis: u32, value: u32) {
     let w = nd(h);
     let a = axis as usize;
     if (3..MAX_DIM).contains(&a) {
-        w.disp.slice[a] = value as usize;
-        w.disp.update(&w.sim, false);
+        w.disp.set_slice(&w.sim, a, value as usize);
     }
 }
 
@@ -366,4 +365,22 @@ pub extern "C" fn hy_haze_ptr(h: u32) -> u32 {
 #[no_mangle]
 pub extern "C" fn hy_haze_len(h: u32) -> u32 {
     (hy(h).haze.len() / 2) as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_rules_keep_their_survival_ranges() {
+        // The page allows 120 ranges in all, however they are split between birth and survival.
+        let s = scratch();
+        for k in 0..80 {
+            s[2 * k] = k as u32;
+            s[2 * k + 1] = k as u32;
+        }
+        let (b, sv) = ranges(70, 10);
+        assert_eq!(b.len(), 70);
+        assert_eq!(sv, (70..80).map(|k| (k, k)).collect::<Vec<_>>());
+    }
 }

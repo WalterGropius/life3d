@@ -332,12 +332,17 @@ impl Display {
         self.hist_word.fill(0);
         self.fill_vol(sim, false);
         self.fill_rho();
+        self.level_rho();
+        self.prev.copy_from_slice(&self.vol);
+        self.build(false);
+    }
+
+    /// Make the two older densities equal to the current one: nothing has moved.
+    fn level_rho(&mut self) {
         let cur = self.rho[self.ri].clone();
         for r in &mut self.rho {
             r.copy_from_slice(&cur);
         }
-        self.prev.copy_from_slice(&self.vol);
-        self.build(false);
     }
 
     /// Call after every step (`advance` true) or edit (`advance` false).
@@ -355,6 +360,14 @@ impl Display {
             self.write_history_top();
         }
         self.build(advance);
+    }
+
+    /// Move the SLICE view along hidden axis `a`. The density history restarts
+    /// from the new section: the difference between two sections is not motion.
+    pub fn set_slice(&mut self, sim: &NdSim, a: usize, value: usize) {
+        self.slice[a] = value;
+        self.update(sim, false);
+        self.level_rho();
     }
 
     /// Fill `vol` (and `extra`) from the sim. In HISTORY, shift the stack down first on a step.
@@ -852,6 +865,23 @@ mod tests {
                 assert!(moving > 0, "d={d}: no flow");
             }
             assert_eq!(disp.inst.len(), 2 * (disp.n_live + disp.n_dying));
+        }
+    }
+
+    #[test]
+    fn moving_the_slice_is_not_flow() {
+        // Every cell survives and none is born, so nothing moves: only the section changes.
+        let mut sim = NdSim::new(4, 8, 1);
+        sim.randomize(0.3, SHAPE_SOUP, 5);
+        sim.set_rule_ranges(&[], &[(0, 80)]);
+        let mut disp = Display::new(&sim, VIEW_SLICE, 1);
+        sim.step();
+        disp.update(&sim, true);
+        disp.set_slice(&sim, 3, 1);
+        for _ in 0..3 {
+            sim.step();
+            disp.update(&sim, true);
+            assert!(disp.vel.iter().flatten().all(|&v| v == 0.0), "a still life got a flow");
         }
     }
 

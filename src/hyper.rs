@@ -729,7 +729,7 @@ impl HyperSim {
     pub fn sparks(&mut self, count: usize) {
         for _ in 0..count {
             let i = self.rng.below(self.len());
-            if self.hc.void[i] == 0 {
+            if self.hc.void[i] == 0 && self.cur[i] == 0 {
                 self.cur[i] = 1;
             }
         }
@@ -876,6 +876,15 @@ mod tests {
         s.recenter(k);
         assert_eq!(s.cur[0], 5);
         assert_eq!(s.alive(), 1);
+    }
+
+    #[test]
+    fn sparks_leave_living_cells_alone() {
+        let mut s = HyperSim::new(3000, 1);
+        s.randomize(1.0, 99.0, 1);
+        s.cur.iter_mut().filter(|c| **c != 0).for_each(|c| *c = 9);
+        s.sparks(200);
+        assert!(s.cur.iter().all(|&c| c == 0 || c == 9), "a spark reset a living cell's age");
     }
 
     #[test]

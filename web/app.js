@@ -41,8 +41,8 @@
     m3: [['B5/S6789', 'lively'], ['B6/S567', '5766'], ['B5/S45', '4555'], ['B4/S5', 'crystal']],
     m4: [['B9-18/S23-39', 'lively'], ['B12-13/S17-31', 'calm'], ['B.11-.23/S.28-.49', 'lively (fractions)']],
     m5: [['B37-43/S42-67', 'lively']],
-    m6: [['B65-91/S200-368', 'lively'], ['B63-122/S128-221', 'crystal']],
-    m7: [['B.300-.302/S.25-.40', 'knife-edge']],
+    m6: [['B86-97/S128-396', 'lively'], ['B63-122/S128-221', 'crystal'], ['B65-91/S200-368', 'flicker (seed at 30%)']],
+    m7: [['B.300-.302/S.25-.40', 'knife-edge (seed at 30%)']],
     v1: [['B1/S1', 'rule 90 · Sierpiński'], ['B1/S0', 'rule 18']],
     v2: [['B234/S2', 'coral'], ['B1/S01', 'chaos']],
     v3: [['B34/S23', 'lively'], ['B2/S0', 'sparks']],
@@ -148,7 +148,8 @@
       const b1 = Math.min(K, b0 + pick(0, K > 8 ? 2 : 1));
       const s0 = pick(Math.floor(K / 6), Math.floor(K / 2));
       const s1 = Math.min(K, s0 + pick(0, Math.ceil(K / 4)));
-      const fmtR = (a, b) => (K > 9 ? (a === b ? `${a}` : `${a}-${b}`) : Array.from({ length: b - a + 1 }, (_, i) => a + i).join(''));
+      // A lone "12" would read back as 1 and 2, so it is written 12-12.
+      const fmtR = (a, b) => (K > 9 ? (a === b && a < 10 ? `${a}` : `${a}-${b}`) : Array.from({ length: b - a + 1 }, (_, i) => a + i).join(''));
       return `B${fmtR(b0, b1)}/S${fmtR(s0, s1)}`;
     }
     const f = (x) => x.toFixed(3).replace(/^0/, '');
@@ -616,7 +617,7 @@ void main() { fragColor = uCol; }`;
   // ---------- runtime state ----------
   const cam = { yaw: 0.6, pitch: 0.38, dist: 200, target: [0, 0, 0] };
   const fly = { yaw: 0, pitch: 0 };
-  const ptr = { x: 0, y: 0, inside: false, down: false, button: -1, moved: false, sx: 0, sy: 0, lx: 0, ly: 0, orbiting: false, panning: false };
+  const ptr = { x: 0, y: 0, inside: false, down: false, button: -1, moved: false, sx: 0, sy: 0, lx: 0, ly: 0, orbiting: false, panning: false, painted: false };
   const keys = new Set();
   const NO_HOVER = { place: -1, hit: -1 };
 
@@ -784,7 +785,13 @@ void main() { fragColor = uCol; }`;
       else W.hy_set_rule(world.h, r.b.length, r.s.length);
       return true;
     }
-    const currentRule = () => state.rules[ruleKey()] || (presetsFor(ruleKey())[0] || [randomRuleText(neighbourCount())])[0];
+    // Without presets (Moore in 8D and up) the default is a random rule, drawn once so the panel shows the one that runs.
+    const drawnRules = {};
+    const defaultRule = () => {
+      const key = ruleKey(), p = presetsFor(key)[0];
+      return p ? p[0] : drawnRules[key] || (drawnRules[key] = randomRuleText(neighbourCount()));
+    };
+    const currentRule = () => state.rules[ruleKey()] || defaultRule();
     const neighbourCount = () => {
       if (isHyper()) return state.hyFaces ? 6 : 110;
       const d = dimOf();
@@ -832,7 +839,7 @@ void main() { fragColor = uCol; }`;
       cam.target = [0, 0, 0];
       if (d === 1) { cam.yaw = 0; cam.pitch = 0.12; }
       uploadLines(boxEdges(world.ext));
-      if (!setRuleIn(currentRule())) setRuleIn(presetsFor(ruleKey())[0][0]);
+      if (!setRuleIn(currentRule())) setRuleIn(defaultRule());
       reseed();
       resetParticles(false);
     }
@@ -857,7 +864,7 @@ void main() { fragColor = uCol; }`;
       cam.dist = BALL_R * 2.9;
       cam.target = [0, 0, 0];
       uploadLines(ballCircles(BALL_R));
-      if (!setRuleIn(currentRule())) setRuleIn(presetsFor(ruleKey())[0][0]);
+      if (!setRuleIn(currentRule())) setRuleIn(defaultRule());
       reseed();
       resetParticles(false);
     }
@@ -929,14 +936,17 @@ void main() { fragColor = uCol; }`;
       }
     }
 
+    function clearRuleError() {
+      $('rule-err').textContent = '';
+      $('rule-text').classList.remove('bad');
+    }
     function applyRuleText(text, remember) {
       if (!setRuleIn(text)) {
         $('rule-err').textContent = 'Use B…/S…, e.g. B6/S567, B10,11/S12-14 or B.25-.39/S.25-.45';
         $('rule-text').classList.add('bad');
         return false;
       }
-      $('rule-err').textContent = '';
-      $('rule-text').classList.remove('bad');
+      clearRuleError();
       if (remember) { state.rules[ruleKey()] = text.trim(); persist(); }
       return true;
     }
@@ -1110,6 +1120,7 @@ void main() { fragColor = uCol; }`;
       }
       dirty = true;
       sinceStep = 0; shiftAnim = 0;
+      ptr.painted = true;
     }
 
     function resize() {
@@ -1185,9 +1196,9 @@ void main() { fragColor = uCol; }`;
       for (let k = m; k < n; k++) { spawn(k, null); PT.age[k] = -Math.random() * 2; }
       for (let k = 0; k < n; k++) fillHistory(k);
     }
-    function fieldIndex(x, y, z) {
+    function fieldIndex(x, y, z) {   // positions are f32, so one just below the side can round up to it
       const f = world.fdims;
-      return Math.floor(x) + f[0] * (Math.floor(y) + f[1] * Math.floor(z));
+      return Math.min(Math.floor(x), f[0] - 1) + f[0] * (Math.min(Math.floor(y), f[1] - 1) + f[1] * Math.min(Math.floor(z), f[2] - 1));
     }
     function spawn(k, vel) {
       const f = world.fdims;
@@ -1349,10 +1360,12 @@ void main() { fragColor = uCol; }`;
     }
 
     // ======================================================== input
+    function releasePointer() { ptr.down = false; ptr.button = -1; ptr.orbiting = false; ptr.panning = false; }
     canvas.addEventListener('pointerdown', (e) => {
       canvas.setPointerCapture(e.pointerId);
       ptr.down = true; ptr.button = e.button; ptr.moved = false;
-      ptr.sx = ptr.lx = e.clientX; ptr.sy = ptr.ly = e.clientY;
+      ptr.painted = false;
+      ptr.x = ptr.sx = ptr.lx = e.clientX; ptr.y = ptr.sy = ptr.ly = e.clientY; ptr.inside = true;   // a touch has no move before it
       ptr.orbiting = e.button === 1 || (e.button === 0 && (!state.draw || e.altKey || e.shiftKey));
       ptr.panning = e.button === 2 && !state.draw && !hyInside();
     });
@@ -1385,14 +1398,15 @@ void main() { fragColor = uCol; }`;
       }
     });
     canvas.addEventListener('pointerup', (e) => {
-      if (ptr.down && !ptr.moved && !state.draw) {
+      if (ptr.down && !ptr.moved && (state.draw ? !ptr.orbiting && !ptr.painted : true)) {   // drawing: a tap shorter than a frame
         const p = pickAt(e.clientX, e.clientY);
         if (ptr.button === 0) paint(p, true);
         if (ptr.button === 2) paint(p, false);
       }
-      ptr.down = false; ptr.button = -1; ptr.orbiting = false; ptr.panning = false;
+      releasePointer();
       try { canvas.releasePointerCapture(e.pointerId); } catch (_) { /* already released */ }
     });
+    canvas.addEventListener('pointercancel', () => { releasePointer(); ptr.inside = false; });
     canvas.addEventListener('pointerleave', () => { ptr.inside = false; });
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     canvas.addEventListener('wheel', (e) => {
@@ -1405,7 +1419,8 @@ void main() { fragColor = uCol; }`;
     const SPACE_KEYS = { Digit1: '1', Digit2: '2', Digit3: '3', Digit4: '4', Digit5: '5', Digit6: '6', Digit7: '7', Digit8: '8', Digit9: '9', Digit0: '10', Minus: '11', KeyY: 'h' };
     window.addEventListener('keydown', (e) => {
       const tag = e.target && e.target.tagName;
-      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || e.metaKey || e.ctrlKey) return;
+      if (tag === 'SELECT' || tag === 'TEXTAREA' || e.metaKey || e.ctrlKey) return;
+      if (tag === 'INPUT' && (e.target.type !== 'range' || e.code.startsWith('Arrow'))) return;   // a slider only needs its arrows
       if (hyInside() && ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE'].includes(e.code)) { keys.add(e.code); e.preventDefault(); return; }
       if (SPACE_KEYS[e.code]) { setSpace(SPACE_KEYS[e.code]); return; }
       switch (e.code) {
@@ -1458,7 +1473,7 @@ void main() { fragColor = uCol; }`;
     function setView(k) {
       if (isHyper()) {
         state.hyView = k;
-        if (k === 'inside') { fly.yaw = cam.yaw + Math.PI; fly.pitch = -cam.pitch * 0.5; }
+        if (k === 'inside') { fly.yaw = -cam.yaw; fly.pitch = -cam.pitch * 0.5; }
         dirty = true;
         syncUI(); persist();
       } else if (dimOf() <= 2) { state.lowView = k; rebuild(); }
@@ -1473,7 +1488,7 @@ void main() { fragColor = uCol; }`;
         state.vonNeumann[state.space] = !isVN();
         W.nd_set_von_neumann(world.h, isVN() ? 1 : 0);
       }
-      if (!applyRuleText(currentRule(), false)) applyRuleText(presetsFor(ruleKey())[0][0], false);
+      if (!applyRuleText(currentRule(), false)) applyRuleText(defaultRule(), false);
       reseed();
       syncUI(); persist();
     }
@@ -1533,7 +1548,7 @@ void main() { fragColor = uCol; }`;
       const idx = ps.findIndex(([r]) => r === cur);
       sel.value = String(idx);
       const ri = $('rule-text');
-      if (document.activeElement !== ri) ri.value = cur;
+      if (document.activeElement !== ri && ri.value !== cur) { ri.value = cur; clearRuleError(); }
 
       seg($('seg-color'), COLORS, (k) => k === state.color, setColor, (k) => k === 'w' && !(world && world.kind === 'nd' && world.d > 3));
       legend();
@@ -1587,7 +1602,8 @@ void main() { fragColor = uCol; }`;
         const stops = [];
         for (let k = 0; k <= 24; k++) {
           const t = k / 24;
-          const rgb = [0, 0.6667, 0.3333].map((o) => Math.round(255 * (0.5 + 0.5 * Math.cos(2 * Math.PI * (t + o)))));
+          // CSS angles run clockwise, the shader's atan() counter-clockwise.
+          const rgb = [0, 0.6667, 0.3333].map((o) => Math.round(255 * (0.5 + 0.5 * Math.cos(2 * Math.PI * (o - t)))));
           stops.push(`rgb(${rgb}) ${(t * 360).toFixed(1)}deg`);
         }
         lg.className = 'ring';
@@ -1612,7 +1628,7 @@ void main() { fragColor = uCol; }`;
         lt.textContent = 'hue = position\nalong axis 4';
       } else if (c === 'height' || c === 'neon') {
         lg.className = 'square';
-        lg.style.background = c === 'neon' ? 'linear-gradient(to top, #0df2ff, #ff1fbf)' : 'linear-gradient(to top, #e04080, #40a0e0, #a0e040)';
+        lg.style.background = c === 'neon' ? 'linear-gradient(to top, #0df2ff, #ff1fbf)' : 'linear-gradient(to top, #68f91e, #1479ef, #e60b90)';
         lt.textContent = 'colour = height';
       } else {
         lg.style.background = 'radial-gradient(circle, #eee 30%, transparent 34%)';

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the Rust core to WebAssembly and bundle it with the page into one HTML file.
 
-    python3 build.py            # -> dist/life3d.html
+    python3 build.py            # -> dist/life3d.html, and a copy in deploy/index.html
 
 The output is fully self-contained (the .wasm is embedded as base64), so it runs
 straight from disk with file:// and needs no server.
@@ -32,6 +32,7 @@ def main() -> None:
     out = ROOT / "dist" / "life3d.html"
     out.parent.mkdir(exist_ok=True)
     out.write_text(html, encoding="utf-8")
+    (ROOT / "deploy" / "index.html").write_text(html, encoding="utf-8")
     print(
         f"wrote {out.relative_to(ROOT)}: "
         f"{out.stat().st_size / 1024:.0f} KiB (wasm {wasm.stat().st_size / 1024:.0f} KiB)"
