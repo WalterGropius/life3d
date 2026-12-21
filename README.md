@@ -94,6 +94,10 @@ Toggles:
 - **foam**: rare spontaneous sparks.
 - **life support**: reseeds patches when life dies out or freezes, and starts
   over when the grid is empty.
+- **sound**: every generation strikes a chord. Cells born low in the picture play
+  low notes, cells born high play high ones (a pentatonic scale), more births are
+  louder, and left and right follow the camera. A still world is silent. Off at
+  start, since browsers only allow sound after a click or a key.
 
 Trails need a flow field in display coordinates, so they are off in H³ and in
 unfolds of 8D and up, where blocks are smaller than one flow cell.
@@ -112,6 +116,7 @@ unfolds of 8D and up, where blocks are smaller than one flow cell.
 | `V` / `N` / `K` | Cycle view / neighbourhood / colour |
 | `E` `G` `T` `B` | Field, cells, trails, boids |
 | `F` `L` | Foam, life support |
+| `M` | Sound |
 | `Space`, `S` or `→` | Play / pause, step |
 | `R`, `C` | Reseed, clear |
 | `[` `]` | Slower, faster |

@@ -35,7 +35,7 @@ async function open(t, settings = {}, query = '') {
       if (d instanceof Float32Array) for (let i = 0; i < d.length; i += 10) if (d[i + 3] !== d[i + 3] || d[i + 5] !== d[i + 5]) window.__nans++;
       return sub.call(this, a, o, d, ...r);
     };
-  }, { orbit: false, support: false, field: false, glow: false, sides: { 2: 48, 3: 32, 4: 12 }, ...settings });
+  }, { orbit: false, support: false, field: false, glow: false, sides: { 2: 48, 3: 32, 4: 12 }, hyCap: 12000, ...settings });
   await page.goto(PAGE + query);
   await page.waitForFunction(() => window.__life);
   page.errors = errors;
@@ -188,6 +188,31 @@ test('trail particles never leave the flow field', async (t) => {
   await page.evaluate(() => { const r = Math.random; Math.random = () => 1 - 1e-9; window.__life.setSpace('4'); Math.random = r; });
   await frames(page, 6);
   assert.equal(await page.evaluate(() => window.__nans), 0);
+});
+
+test('sound: a changing world plays notes of the scale, a still one is silent', async (t) => {
+  const page = await open(t, { speed: 20, shape: 1 });
+  await page.evaluate(() => {
+    window.__notes = [];
+    const start = OscillatorNode.prototype.start;
+    OscillatorNode.prototype.start = function (at) { if (this.type === 'sine') window.__notes.push(this.frequency.value); return start.call(this, at); };
+  });
+  const playFor = (ms) => page.evaluate((k) => new Promise((ok) => { window.__notes.length = 0; setTimeout(() => ok(window.__notes.slice()), k); }), ms);
+  assert.deepEqual(await playFor(500), [], 'sound starts off');
+  await page.keyboard.press('m');
+  for (const space of ['3', '1', '5', 'h']) {   // cubes, history stack, shadow, honeycomb
+    await page.evaluate((s) => { window.__life.setSpace(s); window.__life.reseed(); }, space);
+    const notes = await playFor(4000);
+    assert.ok(notes.length > 0, `space ${space} is silent`);
+    for (const f of notes) {
+      const semis = 12 * Math.log2(f / 110);
+      assert.ok([0, 3, 5, 7, 10].includes(Math.round(semis) % 12) && Math.abs(semis - Math.round(semis)) < 0.01, `${f} Hz`);
+    }
+  }
+  await page.evaluate(() => { window.__life.applyRuleText('B/S0-6', false); });   // nobody is born
+  await playFor(1000);
+  assert.deepEqual(await playFor(1000), []);
+  assert.deepEqual(page.errors, []);
 });
 
 }); // describe

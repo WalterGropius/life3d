@@ -307,7 +307,7 @@ const WASM_B64 = "AGFzbQEAAAAB4wEgYAN/f38BfmACf38AYAN/f38Bf2ACf38Bf2AFf39/f38AYA
     sides: {}, hyCap: 30000, rules: {}, color: 'flow',
     running: true, speed: 10, shape: 2, density: 0.2, brush: 2,
     cells: true, field: true, trails: true, boids: false, foam: false, support: true,
-    orbit: true, glow: true, floor: true, draw: false,
+    orbit: true, glow: true, floor: true, draw: false, sound: false,
     trailN: 1 / 3, trailLen: 24, trailW: 1.5,
   }, saved);
   if (Q.has('d')) state.space = String(clamp(parseInt(Q.get('d'), 10) || 3, 1, 11));
@@ -321,9 +321,10 @@ const WASM_B64 = "AGFzbQEAAAAB4wEgYAN/f38BfmACf38AYAN/f38Bf2ACf38Bf2AFf39/f38AYA
   }
   state.running = true;
   state.draw = false;
+  state.sound = false;   // browsers only allow sound after a click or key
   const persist = () => {
     const keep = { ...state };
-    delete keep.running; delete keep.draw;
+    delete keep.running; delete keep.draw; delete keep.sound;
     try { localStorage.setItem('life3d.v2', JSON.stringify(keep)); } catch (_) { /* storage blocked */ }
   };
 
@@ -1577,6 +1578,83 @@ void main() { fragColor = uCol; }`;
       return PT.n * K;
     }
 
+    // ======================================================== sound: births play a pentatonic scale
+    // Low cells play low notes (in a history stack, left to right). A band of the grid sounds when more
+    // is born in it than usual, so a steady world falls silent and a changing one makes a tune.
+    const SCALE = Array.from({ length: 15 }, (_, i) => 110 * Math.pow(2, Math.floor(i / 5) + [0, 3, 5, 7, 10][i % 5] / 12));
+    const BEAT = 0.18;          // seconds between notes, whatever the speed
+    const SND = { ctx: null, out: null, next: 0, born: new Float32Array(15), pan: new Float32Array(15), usual: new Float32Array(15), world: null };
+    function setSound(on) {
+      state.sound = on;
+      if (on && !SND.ctx) {
+        const ctx = SND.ctx = new AudioContext();
+        SND.out = ctx.createGain();
+        SND.out.gain.value = 0.5;
+        const echo = ctx.createDelay(1), back = ctx.createGain(), soft = ctx.createDynamicsCompressor();
+        echo.delayTime.value = BEAT * 2; back.gain.value = 0.35;
+        SND.out.connect(soft); SND.out.connect(echo);
+        echo.connect(back); back.connect(echo); back.connect(soft);
+        soft.connect(ctx.destination);
+      }
+      if (SND.ctx) { if (on) SND.ctx.resume(); else SND.ctx.suspend(); }
+      SND.world = null;
+      syncUI();
+    }
+    function note(freq, gain, pan) {
+      const ctx = SND.ctx, t = ctx.currentTime;
+      const env = ctx.createGain(), side = ctx.createStereoPanner();
+      side.pan.value = clamp(pan, -0.9, 0.9);
+      env.gain.setValueAtTime(0, t);
+      env.gain.linearRampToValueAtTime(gain, t + 0.008);
+      env.gain.exponentialRampToValueAtTime(0.0001, t + 1.1);
+      env.connect(side); side.connect(SND.out);
+      for (const [mult, type] of [[1, 'sine'], [2, 'triangle']]) {
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = type; o.frequency.value = freq * mult; g.gain.value = mult === 1 ? 1 : 0.18;
+        o.connect(g); g.connect(env);
+        o.start(t); o.stop(t + 1.15);
+      }
+    }
+    // Reads the draw list that was just uploaded.
+    function sing(B) {
+      const w = world, { born, pan, usual } = SND;
+      const fresh = SND.world !== w;
+      if (fresh) { born.fill(0); pan.fill(0); usual.fill(0); SND.world = w; SND.next = 0; }
+      const nd = w.kind === 'nd', history = w.mode === 1, shadow = w.mode === 2;
+      const list = u32(nd ? W.nd_inst_ptr(w.h) : W.hy_inst_ptr(w.h), 2 * counts.live);
+      const hop = Math.ceil(counts.live / 6000) || 1;
+      for (let i = 0; i < counts.live; i += hop) {
+        const lin = list[2 * i] & 0x3FFFFF, level = (list[2 * i] >>> 22) & 127;
+        if (!shadow && level !== 1) continue;   // level 1: just born
+        const weight = shadow ? level : 1;      // in the shadow the level is how full a column is: hear it fill up
+        let x, y, z;   // -1..1
+        if (nd) {
+          const X = w.dims[0], Y = w.dims[1];
+          x = (2 * (lin % X) + 1) / X - 1; y = (2 * (Math.floor(lin / X) % Y) + 1) / Y - 1; z = (2 * Math.floor(lin / (X * Y)) + 1) / w.dims[2] - 1;
+          if (history) { if (y < 1 - 1.5 / Y) continue; y = x; }
+        } else {
+          const c = w.centres, V = w.V, j = lin * 4;
+          const row = (a) => V[a] * c[j] + V[a + 1] * c[j + 1] + V[a + 2] * c[j + 2] + V[a + 3] * c[j + 3];
+          const q = 1 + row(12);
+          x = row(0) / q; y = row(4) / q; z = row(8) / q;
+        }
+        const b = clamp(Math.floor((y + 1) * 7.5), 0, 14);
+        born[b] += weight; pan[b] += weight * (x * B.right[0] + z * B.right[2]);
+      }
+      const t = SND.ctx.currentTime;
+      if (t < SND.next) return;
+      SND.next = t + BEAT;
+      const loud = SCALE.map((_, b) => (born[b] - usual[b]) / (Math.sqrt(usual[b]) + 2));
+      for (let voice = 0; voice < 3 && !fresh; voice++) {
+        const b = loud.indexOf(Math.max(...loud));
+        if (loud[b] < 0.8) break;
+        note(SCALE[b], 0.1 + 0.2 * Math.min(1, loud[b] / 5), pan[b] / born[b]);
+        loud[b] = 0;
+      }
+      for (let b = 0; b < 15; b++) usual[b] += (born[b] - usual[b]) * (fresh ? 1 : 0.25);
+      born.fill(0); pan.fill(0);
+    }
+
     // ======================================================== input
     function releasePointer() { ptr.down = false; ptr.button = -1; ptr.orbiting = false; ptr.panning = false; }
     canvas.addEventListener('pointerdown', (e) => {
@@ -1658,6 +1736,7 @@ void main() { fragColor = uCol; }`;
         case 'KeyG': toggle('cells'); break;
         case 'KeyF': toggle('foam'); break;
         case 'KeyL': toggle('support'); break;
+        case 'KeyM': setSound(!state.sound); break;
         case 'BracketRight': state.speed = Math.min(60, state.speed + 2); syncUI(); break;
         case 'BracketLeft': state.speed = Math.max(1, state.speed - 2); syncUI(); break;
         default: break;
@@ -1794,8 +1873,8 @@ void main() { fragColor = uCol; }`;
       const tp = trailsPossible();
       seg($('seg-layers'), [['cells', 'cells'], ['field', 'field'], ['trails', 'trails'], ['boids', 'boids']],
         (k) => state[k], toggle, (k) => (k === 'trails' && !tp) || (k === 'boids' && (!tp || !state.trails)));
-      seg($('seg-toggles'), [['foam', 'foam'], ['support', 'life support'], ['orbit', isHyper() ? 'drift' : 'auto-orbit'], ['glow', 'glow'], ['floor', 'floor'], ['draw', 'draw']],
-        (k) => state[k], (k) => (k === 'draw' ? setDraw(!state.draw) : toggle(k)));
+      seg($('seg-toggles'), [['foam', 'foam'], ['support', 'life support'], ['orbit', isHyper() ? 'drift' : 'auto-orbit'], ['glow', 'glow'], ['floor', 'floor'], ['draw', 'draw'], ['sound', '♪ sound', 'Births play a pentatonic scale: low cells, low notes (M)']],
+        (k) => state[k], (k) => (k === 'draw' ? setDraw(!state.draw) : k === 'sound' ? setSound(!state.sound) : toggle(k)));
       $('trail-ctl').classList.toggle('off', !(state.trails && tp));
       $('trailN').value = String(state.trailN);
       $('v-trailN').textContent = '×' + (+trailMult().toPrecision(2));
@@ -1806,7 +1885,7 @@ void main() { fragColor = uCol; }`;
 
       $('hint').innerHTML = hyInsideUI()
         ? 'Drag look · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><kbd>Q</kbd><kbd>E</kbd> fly · Wheel forward · Click add · Right-click remove · <kbd>Space</kbd> play <kbd>→</kbd> step <kbd>V</kbd> view <kbd>H</kbd> hide'
-        : 'Drag orbit · Right-drag pan · Wheel zoom · Click add · Right-click remove · <kbd>1</kbd>–<kbd>0</kbd> <kbd>-</kbd> dims <kbd>Y</kbd> H³ <kbd>V</kbd> view <kbd>N</kbd> nbhd <kbd>K</kbd> colour <kbd>T</kbd> trails <kbd>B</kbd> boids <kbd>E</kbd> field <kbd>Space</kbd> play <kbd>S</kbd> step <kbd>R</kbd> seed <kbd>C</kbd> clear <kbd>H</kbd> hide';
+        : 'Drag orbit · Right-drag pan · Wheel zoom · Click add · Right-click remove · <kbd>1</kbd>–<kbd>0</kbd> <kbd>-</kbd> dims <kbd>Y</kbd> H³ <kbd>V</kbd> view <kbd>N</kbd> nbhd <kbd>K</kbd> colour <kbd>T</kbd> trails <kbd>B</kbd> boids <kbd>E</kbd> field <kbd>Space</kbd> play <kbd>S</kbd> step <kbd>R</kbd> seed <kbd>C</kbd> clear <kbd>M</kbd> sound <kbd>H</kbd> hide';
     }
     const hyInsideUI = () => isHyper() && state.hyView === 'inside';
 
@@ -2083,6 +2162,7 @@ void main() { fragColor = uCol; }`;
       time += dt / 1000;
       if (dt > 0) fps = fps * 0.92 + (1000 / dt) * 0.08;
 
+      let stepped = false;
       const interval = 1000 / state.speed;
       const dur = Math.min(interval, 200);
       sinceStep += dt;
@@ -2093,6 +2173,7 @@ void main() { fragColor = uCol; }`;
           spent += doStep();
           sinceStep -= interval;
           steps++;
+          stepped = true;
         }
         if (sinceStep >= interval) sinceStep = 0; // fell behind: drop the backlog
         if (state.support) lifeSupport(dt / 1000);
@@ -2111,6 +2192,7 @@ void main() { fragColor = uCol; }`;
       }
       PT.segCount = state.trails && PT.ok ? updateParticles(dt / 1000) : 0;
       drawn = render(t, B);
+      if (state.sound && stepped) sing(B);
       updateHud(now);
       requestAnimationFrame(frame);
     }
@@ -2125,7 +2207,7 @@ void main() { fragColor = uCol; }`;
     window.__life = {
       W, state, cam, fly,
       get world() { return world; },
-      setSpace, setView, setColor, toggle, reseed, surprise, setDraw, manualStep, toggleNeighbourhood,
+      setSpace, setView, setColor, toggle, reseed, surprise, setDraw, setSound, manualStep, toggleNeighbourhood,
       applyRuleText, parseRule, pickAt,
       stats: () => ({ gen: generation(), alive: alive(), drawn, fps, stepMs, counts, trails: PT.segCount || 0 }),
     };
