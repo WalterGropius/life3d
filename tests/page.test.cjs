@@ -16,9 +16,10 @@ let browser;
 before(async () => { browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] }); });
 after(async () => { await browser.close(); });
 
-/** Open the page with given settings. Records the last value of each float uniform, and NaNs sent to the GPU. */
-async function open(t, settings = {}, query = '') {
-  const page = await browser.newPage({ viewport: { width: 760, height: 480 } });
+/** Open the page with given settings. Only `draw` really draws: a software renderer is slow,
+ *  and most tests do not look at the picture. Records the last value of each float uniform, and NaNs sent to the GPU. */
+async function open(t, settings = {}, query = '', draw = false) {
+  const page = await browser.newPage({ viewport: draw ? { width: 320, height: 200 } : { width: 760, height: 480 } });
   t.after(() => page.close());
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
@@ -36,6 +37,9 @@ async function open(t, settings = {}, query = '') {
       return sub.call(this, a, o, d, ...r);
     };
   }, { orbit: false, support: false, field: false, glow: false, sides: { 2: 48, 3: 32, 4: 12 }, hyCap: 12000, ...settings });
+  if (!draw) await page.addInitScript(() => {
+    for (const f of ['drawArrays', 'drawArraysInstanced']) WebGL2RenderingContext.prototype[f] = () => {};
+  });
   await page.goto(PAGE + query);
   await page.waitForFunction(() => window.__life);
   page.errors = errors;
@@ -46,10 +50,10 @@ const frames = (page, n = 3) => page.evaluate((k) => new Promise((ok) => {
   f();
 }), n);
 
-describe('page', { concurrency: 4 }, () => {
+describe('page', { concurrency: 2 }, () => {
 for (const spaces of [['1', '2', '3'], ['4', '5', '6'], ['7', '8', '9'], ['10', '11'], ['h']]) {
   test(`every view starts, steps and draws without errors in ${spaces.join(', ')}`, async (t) => {
-    const page = await open(t, { hyCap: 12000 });
+    const page = await open(t, { hyCap: 12000 }, '', true);
     for (const space of spaces) {
       await page.evaluate((s) => window.__life.setSpace(s), space);
       const views = await page.locator('#seg-view button').count();
