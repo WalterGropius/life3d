@@ -1,0 +1,4 @@
+# rustup installs this by itself on the first cargo call.
+[toolchain]
+channel = "stable"
+targets = ["wasm32-unknown-unknown"]

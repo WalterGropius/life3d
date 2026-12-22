@@ -41,8 +41,8 @@
     m3: [['B5/S6789', 'lively'], ['B6/S567', '5766'], ['B5/S45', '4555'], ['B4/S5', 'crystal']],
     m4: [['B9-18/S23-39', 'lively'], ['B12-13/S17-31', 'calm'], ['B.11-.23/S.28-.49', 'lively (fractions)']],
     m5: [['B37-43/S42-67', 'lively']],
-    m6: [['B65-91/S200-368', 'lively'], ['B63-122/S128-221', 'crystal']],
-    m7: [['B.300-.302/S.25-.40', 'knife-edge']],
+    m6: [['B86-97/S128-396', 'lively'], ['B63-122/S128-221', 'crystal'], ['B65-91/S200-368', 'flicker (seed at 30%)']],
+    m7: [['B.300-.302/S.25-.40', 'knife-edge (seed at 30%)']],
     v1: [['B1/S1', 'rule 90 · Sierpiński'], ['B1/S0', 'rule 18']],
     v2: [['B234/S2', 'coral'], ['B1/S01', 'chaos']],
     v3: [['B34/S23', 'lively'], ['B2/S0', 'sparks']],
@@ -71,7 +71,7 @@
     sides: {}, hyCap: 30000, rules: {}, color: 'flow',
     running: true, speed: 10, shape: 2, density: 0.2, brush: 2,
     cells: true, field: true, trails: true, boids: false, foam: false, support: true,
-    orbit: true, glow: true, floor: true, draw: false,
+    orbit: true, glow: true, floor: true, draw: false, sound: false,
     trailN: 1 / 3, trailLen: 24, trailW: 1.5,
   }, saved);
   if (Q.has('d')) state.space = String(clamp(parseInt(Q.get('d'), 10) || 3, 1, 11));
@@ -85,9 +85,10 @@
   }
   state.running = true;
   state.draw = false;
+  state.sound = false;   // browsers only allow sound after a click or key
   const persist = () => {
     const keep = { ...state };
-    delete keep.running; delete keep.draw;
+    delete keep.running; delete keep.draw; delete keep.sound;
     try { localStorage.setItem('life3d.v2', JSON.stringify(keep)); } catch (_) { /* storage blocked */ }
   };
 
@@ -148,7 +149,8 @@
       const b1 = Math.min(K, b0 + pick(0, K > 8 ? 2 : 1));
       const s0 = pick(Math.floor(K / 6), Math.floor(K / 2));
       const s1 = Math.min(K, s0 + pick(0, Math.ceil(K / 4)));
-      const fmtR = (a, b) => (K > 9 ? (a === b ? `${a}` : `${a}-${b}`) : Array.from({ length: b - a + 1 }, (_, i) => a + i).join(''));
+      // A lone "12" would read back as 1 and 2, so it is written 12-12.
+      const fmtR = (a, b) => (K > 9 ? (a === b && a < 10 ? `${a}` : `${a}-${b}`) : Array.from({ length: b - a + 1 }, (_, i) => a + i).join(''));
       return `B${fmtR(b0, b1)}/S${fmtR(s0, s1)}`;
     }
     const f = (x) => x.toFixed(3).replace(/^0/, '');
@@ -497,6 +499,7 @@ void main() {
 }`;
 
   // Particle trails: one instanced quad per segment, widened in screen space so any width works.
+  // The buffer is a ring of uLen frames with uCount segments each; the segment's frame gives its fade.
   const TRAIL_VS = `#version 300 es
 precision highp float;
 precision highp int;
@@ -507,12 +510,15 @@ layout(location = 3) in vec4 aVelA;
 uniform mat4 uVP;
 uniform vec2 uRes;
 uniform float uWidth, uGain;
+uniform int uHead, uLen, uCount;
 ${COLOR_GLSL}
 out vec4 vC; out float vSide; out float vHW;
 void main() {
   vC = vec4(0.0); vSide = 0.0; vHW = 0.0;
   vec4 A = uVP * vec4(aP0, 1.0), B = uVP * vec4(aP1, 1.0);
-  if (aVelA.w <= 0.0 || A.w < 0.05 || B.w < 0.05) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  int back = (uHead - gl_InstanceID / uCount + uLen) % uLen;
+  float a = aVelA.w * (1.0 - float(back) / float(uLen - 1));
+  if (a <= 0.0 || A.w < 0.05 || B.w < 0.05) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   vec2 sa = A.xy / A.w * 0.5 * uRes, sb = B.xy / B.w * 0.5 * uRes, d = sb - sa;
   float len = length(d);
   vec2 dir = len > 1e-3 ? d / len : vec2(1.0, 0.0), nr = vec2(-dir.y, dir.x);
@@ -521,7 +527,7 @@ void main() {
   vSide = aCorner.y * h;
   int mode = uColor >= 3 && uColor != 7 ? 0 : uColor;
   vec3 c = mode == 7 ? vec3(0.8) : flowCol(aVelA.xyz, true, mode);
-  vC = vec4(c, 1.0) * aVelA.w * uGain * min(uWidth, 1.0) * smoothstep(0.02, 0.25, length(aVelA.xyz) / uRef);
+  vC = vec4(c, 1.0) * a * uGain * min(uWidth, 1.0) * smoothstep(0.02, 0.25, length(aVelA.xyz) / uRef);
   vec4 clip = mix(A, B, aCorner.x);
   vec2 pix = mix(sa, sb, aCorner.x) + dir * (aCorner.x - 0.5) + nr * vSide;
   gl_Position = vec4(pix / (0.5 * uRes) * clip.w, clip.z, clip.w);
@@ -616,7 +622,7 @@ void main() { fragColor = uCol; }`;
   // ---------- runtime state ----------
   const cam = { yaw: 0.6, pitch: 0.38, dist: 200, target: [0, 0, 0] };
   const fly = { yaw: 0, pitch: 0 };
-  const ptr = { x: 0, y: 0, inside: false, down: false, button: -1, moved: false, sx: 0, sy: 0, lx: 0, ly: 0, orbiting: false, panning: false };
+  const ptr = { x: 0, y: 0, inside: false, down: false, button: -1, moved: false, sx: 0, sy: 0, lx: 0, ly: 0, orbiting: false, panning: false, painted: false };
   const keys = new Set();
   const NO_HOVER = { place: -1, hit: -1 };
 
@@ -784,7 +790,13 @@ void main() { fragColor = uCol; }`;
       else W.hy_set_rule(world.h, r.b.length, r.s.length);
       return true;
     }
-    const currentRule = () => state.rules[ruleKey()] || (presetsFor(ruleKey())[0] || [randomRuleText(neighbourCount())])[0];
+    // Without presets (Moore in 8D and up) the default is a random rule, drawn once so the panel shows the one that runs.
+    const drawnRules = {};
+    const defaultRule = () => {
+      const key = ruleKey(), p = presetsFor(key)[0];
+      return p ? p[0] : drawnRules[key] || (drawnRules[key] = randomRuleText(neighbourCount()));
+    };
+    const currentRule = () => state.rules[ruleKey()] || defaultRule();
     const neighbourCount = () => {
       if (isHyper()) return state.hyFaces ? 6 : 110;
       const d = dimOf();
@@ -832,7 +844,7 @@ void main() { fragColor = uCol; }`;
       cam.target = [0, 0, 0];
       if (d === 1) { cam.yaw = 0; cam.pitch = 0.12; }
       uploadLines(boxEdges(world.ext));
-      if (!setRuleIn(currentRule())) setRuleIn(presetsFor(ruleKey())[0][0]);
+      if (!setRuleIn(currentRule())) setRuleIn(defaultRule());
       reseed();
       resetParticles(false);
     }
@@ -857,7 +869,7 @@ void main() { fragColor = uCol; }`;
       cam.dist = BALL_R * 2.9;
       cam.target = [0, 0, 0];
       uploadLines(ballCircles(BALL_R));
-      if (!setRuleIn(currentRule())) setRuleIn(presetsFor(ruleKey())[0][0]);
+      if (!setRuleIn(currentRule())) setRuleIn(defaultRule());
       reseed();
       resetParticles(false);
     }
@@ -929,14 +941,17 @@ void main() { fragColor = uCol; }`;
       }
     }
 
+    function clearRuleError() {
+      $('rule-err').textContent = '';
+      $('rule-text').classList.remove('bad');
+    }
     function applyRuleText(text, remember) {
       if (!setRuleIn(text)) {
         $('rule-err').textContent = 'Use B…/S…, e.g. B6/S567, B10,11/S12-14 or B.25-.39/S.25-.45';
         $('rule-text').classList.add('bad');
         return false;
       }
-      $('rule-err').textContent = '';
-      $('rule-text').classList.remove('bad');
+      clearRuleError();
       if (remember) { state.rules[ruleKey()] = text.trim(); persist(); }
       return true;
     }
@@ -979,17 +994,14 @@ void main() { fragColor = uCol; }`;
     function unfoldInv(v, P, n) {
       let r = v;
       let c = 0;
-      let mult = 1;
-      const levels = P.filter((p, i) => i === 0 || p > 0).length;
-      const digits = [];
-      for (let l = levels - 1; l >= 0; l--) {
+      for (let l = 3; l >= 0; l--) {
+        if (P[l] === 0) continue;   // fewer than four levels on this axis
         const d = Math.floor(r / P[l]);
         if (d < 0 || d >= n) return -1;
         r -= d * P[l];
         if (l > 0 && r >= n * P[l - 1] + 1e-6) return -1;
-        digits[l] = d;
+        c = c * n + d;
       }
-      for (let l = 0; l < levels; l++) { c += digits[l] * mult; mult *= n; }
       return c;
     }
 
@@ -1042,9 +1054,13 @@ void main() { fragColor = uCol; }`;
       if (t0 > t1) return NO_HOVER;
       let place = -1;
       for (let t = t0; t <= t1; t += 0.2) {
-        const c = [0, 1, 2].map((a) => unfoldInv(ray.o[a] + ray.d[a] * t + w.ext[a] / 2, w.P[a], w.n));
-        if (c.some((v) => v < 0)) continue;
-        const lin = c[0] + w.dims[0] * (c[1] + w.dims[1] * c[2]);
+        const x = unfoldInv(ray.o[0] + ray.d[0] * t + w.ext[0] / 2, w.P[0], w.n);
+        if (x < 0) continue;
+        const y = unfoldInv(ray.o[1] + ray.d[1] * t + w.ext[1] / 2, w.P[1], w.n);
+        if (y < 0) continue;
+        const z = unfoldInv(ray.o[2] + ray.d[2] * t + w.ext[2] / 2, w.P[2], w.n);
+        if (z < 0) continue;
+        const lin = x + w.dims[0] * (y + w.dims[1] * z);
         if (vol[lin]) return { place, hit: lin };
         place = lin;
       }
@@ -1110,6 +1126,7 @@ void main() { fragColor = uCol; }`;
       }
       dirty = true;
       sinceStep = 0; shiftAnim = 0;
+      ptr.painted = true;
     }
 
     function resize() {
@@ -1158,7 +1175,7 @@ void main() { fragColor = uCol; }`;
     }
 
     // ======================================================== particles: flow trails and boids
-    const PT = { n: 0, x: null, y: null, z: null, vx: null, vy: null, vz: null, life: null, age: null, hist: null, histV: null, head: 0, K: 0, ok: false };
+    const PT = { n: 0, x: null, y: null, z: null, vx: null, vy: null, vz: null, life: null, age: null, px: null, py: null, pz: null, pa: null, seg: null, head: 0, K: 0, ok: false };
     const BOID = { R: 2.6, Rs: 0.9, kF: 0.3, kA: 0.14, kC: 0.02, kS: 0.07, cruise: 0.26, vmin: 0.1, vmax: 0.9, maxNb: 10, maxScan: 48 };
     const trailMult = () => 0.25 * Math.pow(64, state.trailN);
     const trailsPossible = () => world && world.kind === 'nd' && world.flowScale > 0;
@@ -1178,16 +1195,17 @@ void main() { fragColor = uCol; }`;
       const old = keep && PT.n ? { ...PT } : null;
       PT.n = n; PT.K = K; PT.head = 0;
       for (const k of ['x', 'y', 'z', 'vx', 'vy', 'vz', 'life', 'age']) PT[k] = new Float32Array(n);
-      PT.hist = new Float32Array(n * K * 3);
-      PT.histV = new Float32Array(n * K * 4);
+      for (const k of ['px', 'py', 'pz', 'pa']) PT[k] = new Float32Array(n);   // where the last segment ended
+      PT.seg = new Float32Array(n * 10);
+      gl.bindBuffer(gl.ARRAY_BUFFER, trailB.buf);
+      gl.bufferData(gl.ARRAY_BUFFER, n * K * 40, gl.DYNAMIC_DRAW);   // zeros: nothing drawn yet
       const m = old ? Math.min(old.n, n) : 0;
       for (const k of ['x', 'y', 'z', 'vx', 'vy', 'vz', 'life', 'age']) if (m) PT[k].set(old[k].subarray(0, m));
       for (let k = m; k < n; k++) { spawn(k, null); PT.age[k] = -Math.random() * 2; }
-      for (let k = 0; k < n; k++) fillHistory(k);
     }
-    function fieldIndex(x, y, z) {
+    function fieldIndex(x, y, z) {   // positions are f32, so one just below the side can round up to it
       const f = world.fdims;
-      return Math.floor(x) + f[0] * (Math.floor(y) + f[1] * Math.floor(z));
+      return Math.min(Math.floor(x), f[0] - 1) + f[0] * (Math.min(Math.floor(y), f[1] - 1) + f[1] * Math.min(Math.floor(z), f[2] - 1));
     }
     function spawn(k, vel) {
       const f = world.fdims;
@@ -1196,7 +1214,7 @@ void main() { fragColor = uCol; }`;
         x = Math.random() * f[0]; y = Math.random() * f[1]; z = Math.random() * f[2];
         if (!vel) break;
         const i = fieldIndex(x, y, z);
-        if (Math.hypot(vel[0][i], vel[1][i], vel[2][i]) > 0.06) break;
+        if (vel[0][i] ** 2 + vel[1][i] ** 2 + vel[2][i] ** 2 > 0.06 ** 2) break;
       }
       PT.x[k] = x; PT.y[k] = y; PT.z[k] = z;
       PT.life[k] = 1.2 + Math.random() * 3 + (state.boids ? 6 + Math.random() * 10 : 0);
@@ -1207,30 +1225,24 @@ void main() { fragColor = uCol; }`;
       PT.vy[k] = (i >= 0 ? vel[1][i] : 0) + (f[1] > 1 ? Math.cos(b) * BOID.cruise : 0);
       PT.vz[k] = (i >= 0 ? vel[2][i] : 0) + (f[2] > 1 ? Math.sin(b) * Math.sin(a) * BOID.cruise : 0);
     }
+    // Unfolded: continuous position inside a block, the integer part through the layout and the fraction added.
+    function blockPos(d, a) {
+      const w = world;
+      const c = Math.floor(d + 0.5);
+      return digitsPos(clamp(c, 0, w.dims[a] - 1), w.P[a], w.n) + d - c + 0.5 - w.ext[a] / 2;
+    }
     function particleWorld(x, y, z, out, o) {
       const w = world;
       const s = w.flowScale;
       const dx = x * s - 0.5, dz = z * s - 0.5;
       const dy = w.viewName === 'history' ? w.dims[1] - 1 + 0.35 : y * s - 0.5;
       if (w.unfold) {
-        // Continuous position inside a block: integer part through the layout, fraction added.
-        const fx = Math.floor(dx + 0.5), fy = Math.floor(dy + 0.5), fz = Math.floor(dz + 0.5);
-        const p = voxelWorld(clamp(fx, 0, w.dims[0] - 1), clamp(fy, 0, w.dims[1] - 1), clamp(fz, 0, w.dims[2] - 1));
-        out[o] = p[0] + dx + 0.5 - fx - 0.5; out[o + 1] = p[1] + dy + 0.5 - fy - 0.5; out[o + 2] = p[2] + dz + 0.5 - fz - 0.5;
+        out[o] = blockPos(dx, 0); out[o + 1] = blockPos(dy, 1); out[o + 2] = blockPos(dz, 2);
         return;
       }
       out[o] = dx + 0.5 - w.ext[0] / 2;
       out[o + 1] = dy + 0.5 - w.ext[1] / 2;
       out[o + 2] = dz + 0.5 - w.ext[2] / 2;
-    }
-    function fillHistory(k) {
-      const K = PT.K;
-      const tmp = [0, 0, 0];
-      particleWorld(PT.x[k], PT.y[k], PT.z[k], tmp, 0);
-      for (let j = 0; j < K; j++) {
-        PT.hist.set(tmp, (k * K + j) * 3);
-        PT.histV[(k * K + j) * 4 + 3] = 0;
-      }
     }
     // Boids in 3D: steer by the flow under each particle plus alignment, cohesion and separation.
     let bHead = new Int32Array(1), bNext = new Int32Array(1);
@@ -1252,10 +1264,10 @@ void main() { fragColor = uCol; }`;
       const h = Math.min(dtg, 1);
       for (let k = 0; k < n; k++) {
         const x = PT.x[k], y = PT.y[k], z = PT.z[k];
-        const c0 = [bi(x, 0), bi(y, 1), bi(z, 2)];
+        const c0 = bi(x, 0), c1 = bi(y, 1), c2 = bi(z, 2);
         let cnt = 0, ax = 0, ay = 0, az = 0, cx = 0, cy = 0, cz = 0, sx = 0, sy = 0, sz = 0, scan = 0;
         search: for (let dz = -1; dz <= 1; dz++) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-          const gx = (c0[0] + dx + g[0]) % g[0], gy = (c0[1] + dy + g[1]) % g[1], gz = (c0[2] + dz + g[2]) % g[2];
+          const gx = (c0 + dx + g[0]) % g[0], gy = (c1 + dy + g[1]) % g[1], gz = (c2 + dz + g[2]) % g[2];
           for (let j = bHead[gx + g[0] * (gy + g[1] * gz)]; j >= 0; j = bNext[j]) {
             if (j === k) continue;
             if (++scan > BOID.maxScan) break search;
@@ -1269,8 +1281,9 @@ void main() { fragColor = uCol; }`;
         }
         const i = fieldIndex(x, y, z);
         const fx = vel[0][i], fy = vel[1][i], fz = vel[2][i];
-        const jit = () => (Math.random() - 0.5) * 0.05;
-        let gx = fx * BOID.kF + sx * BOID.kS + jit(), gy = fy * BOID.kF + sy * BOID.kS + jit(), gz = fz * BOID.kF + sz * BOID.kS + jit();
+        let gx = fx * BOID.kF + sx * BOID.kS + (Math.random() - 0.5) * 0.05;
+        let gy = fy * BOID.kF + sy * BOID.kS + (Math.random() - 0.5) * 0.05;
+        let gz = fz * BOID.kF + sz * BOID.kS + (Math.random() - 0.5) * 0.05;
         if (cnt) {
           gx += (ax / cnt - PT.vx[k]) * BOID.kA + (cx / cnt) * BOID.kC;
           gy += (ay / cnt - PT.vy[k]) * BOID.kA + (cy / cnt) * BOID.kC;
@@ -1279,7 +1292,7 @@ void main() { fragColor = uCol; }`;
         let vx = PT.vx[k] + gx * h, vy = PT.vy[k] + gy * h, vz = PT.vz[k] + gz * h;
         if (f[1] === 1) vy = 0;
         if (f[2] === 1) vz = 0;
-        const sp = Math.hypot(vx, vy, vz) || 1e-6, target = BOID.cruise + Math.hypot(fx, fy, fz) * 0.6;
+        const sp = Math.sqrt(vx * vx + vy * vy + vz * vz) || 1e-6, target = BOID.cruise + Math.sqrt(fx * fx + fy * fy + fz * fz) * 0.6;
         const ns = clamp(sp + (target - sp) * Math.min(1, 0.15 * h), BOID.vmin, BOID.vmax);
         PT.vx[k] = (vx / sp) * ns; PT.vy[k] = (vy / sp) * ns; PT.vz[k] = (vz / sp) * ns;
       }
@@ -1294,65 +1307,125 @@ void main() { fragColor = uCol; }`;
       if (state.boids) flock(gps * dt, vel);
       const K = PT.K;
       PT.head = (PT.head + 1) % K;
-      const tmp = [0, 0, 0];
+      const pos = [PT.x, PT.y, PT.z], from = state.boids ? [PT.vx, PT.vy, PT.vz] : null;
+      const { px, py, pz, pa, age, life: left, seg: S } = PT;
+      const at = [0, 0, 0];
+      const sc = gps * dt;
       for (let k = 0; k < PT.n; k++) {
         const i = fieldIndex(PT.x[k], PT.y[k], PT.z[k]);
-        const fx = vel[0][i], fy = vel[1][i], fz = vel[2][i];
-        const vx = state.boids ? PT.vx[k] : fx, vy = state.boids ? PT.vy[k] : fy, vz = state.boids ? PT.vz[k] : fz;
-        const sc = gps * dt;
-        let x = PT.x[k] + vx * sc, y = PT.y[k] + vy * sc, z = PT.z[k] + vz * sc;
-        let jump = false;
-        const wrapAxis = (v, a) => {
-          if (per && f[a] > 1) {   // unfolded: wrap inside the block
-            const b = Math.floor(PT[['x', 'y', 'z'][a]][k] / per) * per;
-            let l = v - b;
-            if (l < 0 || l >= per) { l = ((l % per) + per) % per; jump = true; }
-            return b + l;
-          }
-          if (v < 0 || v >= f[a]) { jump = true; return ((v % f[a]) + f[a]) % f[a]; }
-          return v;
-        };
-        x = wrapAxis(x, 0); y = f[1] > 1 ? wrapAxis(y, 1) : 0; z = f[2] > 1 ? wrapAxis(z, 2) : 0;
-        PT.age[k] += dt;
-        const sp = Math.hypot(fx, fy, fz);
-        PT.life[k] -= dt * (state.boids ? 1 : sp < 0.04 ? 3 : 1);
-        if (PT.life[k] <= 0) { spawn(k, vel); x = PT.x[k]; y = PT.y[k]; z = PT.z[k]; jump = true; }
-        PT.x[k] = x; PT.y[k] = y; PT.z[k] = z;
-        const a = jump || PT.age[k] < 0 ? 0 : Math.min(1, PT.age[k] / 0.4, PT.life[k] / 0.6);
-        const o = k * K + PT.head;
-        particleWorld(x, y, z, tmp, 0);
-        PT.hist.set(tmp, o * 3);
-        PT.histV[o * 4] = vx; PT.histV[o * 4 + 1] = vy; PT.histV[o * 4 + 2] = vz; PT.histV[o * 4 + 3] = a;
-      }
-      // Segments, newest first, fading along the trail.
-      const segs = PT.n * (K - 1);
-      if (!PT.seg || PT.seg.length < segs * 10) PT.seg = new Float32Array(segs * 10);
-      const S = PT.seg;
-      let s = 0;
-      for (let k = 0; k < PT.n; k++) {
-        const base = k * K;
-        for (let j = 0; j < K - 1; j++) {
-          const i1 = base + ((PT.head - j + K) % K);
-          const i0 = base + ((PT.head - j - 1 + K) % K);
-          const a1 = PT.histV[i1 * 4 + 3];
-          const a0 = PT.histV[i0 * 4 + 3];
-          const fade = (1 - j / (K - 1)) * Math.min(a0, a1);
-          S[s] = PT.hist[i0 * 3]; S[s + 1] = PT.hist[i0 * 3 + 1]; S[s + 2] = PT.hist[i0 * 3 + 2];
-          S[s + 3] = PT.hist[i1 * 3]; S[s + 4] = PT.hist[i1 * 3 + 1]; S[s + 5] = PT.hist[i1 * 3 + 2];
-          S[s + 6] = PT.histV[i1 * 4]; S[s + 7] = PT.histV[i1 * 4 + 1]; S[s + 8] = PT.histV[i1 * 4 + 2];
-          S[s + 9] = a1 > 0 && a0 > 0 ? fade : 0;
-          s += 10;
+        const o = k * 10;
+        let jump = false, sp2 = 0;
+        for (let a = 0; a < 3; a++) {
+          const flow = vel[a][i], v = from ? from[a][k] : flow;
+          sp2 += flow * flow;
+          S[o + 6 + a] = v;
+          if (f[a] === 1) { pos[a][k] = 0; continue; }
+          const len = per || f[a];   // unfolded: wrap inside the block
+          const b = per ? Math.floor(pos[a][k] / per) * per : 0;
+          let l = pos[a][k] + v * sc - b;
+          if (l < 0 || l >= len) { l = ((l % len) + len) % len; jump = true; }
+          pos[a][k] = b + l;
         }
+        age[k] += dt;
+        left[k] -= dt * (state.boids ? 1 : sp2 < 0.04 ** 2 ? 3 : 1);
+        if (left[k] <= 0) { spawn(k, vel); jump = true; }
+        // One new segment per particle, from where the last one ended.
+        const alpha = jump || age[k] < 0 ? 0 : Math.min(1, age[k] / 0.4, left[k] / 0.6);
+        particleWorld(PT.x[k], PT.y[k], PT.z[k], at, 0);
+        S[o] = px[k]; S[o + 1] = py[k]; S[o + 2] = pz[k];
+        S[o + 3] = px[k] = at[0]; S[o + 4] = py[k] = at[1]; S[o + 5] = pz[k] = at[2];
+        S[o + 9] = Math.max(0, Math.min(alpha, pa[k]));
+        pa[k] = alpha;
       }
-      upload(trailB, S.subarray(0, s));
-      return segs;
+      gl.bindBuffer(gl.ARRAY_BUFFER, trailB.buf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, PT.head * PT.n * 40, S);
+      return PT.n * K;
+    }
+
+    // ======================================================== sound: births play a pentatonic scale
+    // Low cells play low notes (in a history stack, left to right). A band of the grid sounds when more
+    // is born in it than usual, so a steady world falls silent and a changing one makes a tune.
+    const SCALE = Array.from({ length: 15 }, (_, i) => 110 * Math.pow(2, Math.floor(i / 5) + [0, 3, 5, 7, 10][i % 5] / 12));
+    const BEAT = 0.18;          // seconds between notes, whatever the speed
+    const SND = { ctx: null, out: null, next: 0, born: new Float32Array(15), pan: new Float32Array(15), usual: new Float32Array(15), world: null };
+    function setSound(on) {
+      state.sound = on;
+      if (on && !SND.ctx) {
+        const ctx = SND.ctx = new AudioContext();
+        SND.out = ctx.createGain();
+        SND.out.gain.value = 0.5;
+        const echo = ctx.createDelay(1), back = ctx.createGain(), soft = ctx.createDynamicsCompressor();
+        echo.delayTime.value = BEAT * 2; back.gain.value = 0.35;
+        SND.out.connect(soft); SND.out.connect(echo);
+        echo.connect(back); back.connect(echo); back.connect(soft);
+        soft.connect(ctx.destination);
+      }
+      if (SND.ctx) { if (on) SND.ctx.resume(); else SND.ctx.suspend(); }
+      SND.world = null;
+      syncUI();
+    }
+    function note(freq, gain, pan) {
+      const ctx = SND.ctx, t = ctx.currentTime;
+      const env = ctx.createGain(), side = ctx.createStereoPanner();
+      side.pan.value = clamp(pan, -0.9, 0.9);
+      env.gain.setValueAtTime(0, t);
+      env.gain.linearRampToValueAtTime(gain, t + 0.008);
+      env.gain.exponentialRampToValueAtTime(0.0001, t + 1.1);
+      env.connect(side); side.connect(SND.out);
+      for (const [mult, type] of [[1, 'sine'], [2, 'triangle']]) {
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = type; o.frequency.value = freq * mult; g.gain.value = mult === 1 ? 1 : 0.18;
+        o.connect(g); g.connect(env);
+        o.start(t); o.stop(t + 1.15);
+      }
+    }
+    // Reads the draw list that was just uploaded.
+    function sing(B) {
+      const w = world, { born, pan, usual } = SND;
+      const fresh = SND.world !== w;
+      if (fresh) { born.fill(0); pan.fill(0); usual.fill(0); SND.world = w; SND.next = 0; }
+      const nd = w.kind === 'nd', history = w.mode === 1, shadow = w.mode === 2;
+      const list = u32(nd ? W.nd_inst_ptr(w.h) : W.hy_inst_ptr(w.h), 2 * counts.live);
+      const hop = Math.ceil(counts.live / 6000) || 1;
+      for (let i = 0; i < counts.live; i += hop) {
+        const lin = list[2 * i] & 0x3FFFFF, level = (list[2 * i] >>> 22) & 127;
+        if (!shadow && level !== 1) continue;   // level 1: just born
+        const weight = shadow ? level : 1;      // in the shadow the level is how full a column is: hear it fill up
+        let x, y, z;   // -1..1
+        if (nd) {
+          const X = w.dims[0], Y = w.dims[1];
+          x = (2 * (lin % X) + 1) / X - 1; y = (2 * (Math.floor(lin / X) % Y) + 1) / Y - 1; z = (2 * Math.floor(lin / (X * Y)) + 1) / w.dims[2] - 1;
+          if (history) { if (y < 1 - 1.5 / Y) continue; y = x; }
+        } else {
+          const c = w.centres, V = w.V, j = lin * 4;
+          const row = (a) => V[a] * c[j] + V[a + 1] * c[j + 1] + V[a + 2] * c[j + 2] + V[a + 3] * c[j + 3];
+          const q = 1 + row(12);
+          x = row(0) / q; y = row(4) / q; z = row(8) / q;
+        }
+        const b = clamp(Math.floor((y + 1) * 7.5), 0, 14);
+        born[b] += weight; pan[b] += weight * (x * B.right[0] + z * B.right[2]);
+      }
+      const t = SND.ctx.currentTime;
+      if (t < SND.next) return;
+      SND.next = t + BEAT;
+      const loud = SCALE.map((_, b) => (born[b] - usual[b]) / (Math.sqrt(usual[b]) + 2));
+      for (let voice = 0; voice < 3 && !fresh; voice++) {
+        const b = loud.indexOf(Math.max(...loud));
+        if (loud[b] < 0.8) break;
+        note(SCALE[b], 0.1 + 0.2 * Math.min(1, loud[b] / 5), pan[b] / born[b]);
+        loud[b] = 0;
+      }
+      for (let b = 0; b < 15; b++) usual[b] += (born[b] - usual[b]) * (fresh ? 1 : 0.25);
+      born.fill(0); pan.fill(0);
     }
 
     // ======================================================== input
+    function releasePointer() { ptr.down = false; ptr.button = -1; ptr.orbiting = false; ptr.panning = false; }
     canvas.addEventListener('pointerdown', (e) => {
       canvas.setPointerCapture(e.pointerId);
       ptr.down = true; ptr.button = e.button; ptr.moved = false;
-      ptr.sx = ptr.lx = e.clientX; ptr.sy = ptr.ly = e.clientY;
+      ptr.painted = false;
+      ptr.x = ptr.sx = ptr.lx = e.clientX; ptr.y = ptr.sy = ptr.ly = e.clientY; ptr.inside = true;   // a touch has no move before it
       ptr.orbiting = e.button === 1 || (e.button === 0 && (!state.draw || e.altKey || e.shiftKey));
       ptr.panning = e.button === 2 && !state.draw && !hyInside();
     });
@@ -1385,14 +1458,15 @@ void main() { fragColor = uCol; }`;
       }
     });
     canvas.addEventListener('pointerup', (e) => {
-      if (ptr.down && !ptr.moved && !state.draw) {
+      if (ptr.down && !ptr.moved && (state.draw ? !ptr.orbiting && !ptr.painted : true)) {   // drawing: a tap shorter than a frame
         const p = pickAt(e.clientX, e.clientY);
         if (ptr.button === 0) paint(p, true);
         if (ptr.button === 2) paint(p, false);
       }
-      ptr.down = false; ptr.button = -1; ptr.orbiting = false; ptr.panning = false;
+      releasePointer();
       try { canvas.releasePointerCapture(e.pointerId); } catch (_) { /* already released */ }
     });
+    canvas.addEventListener('pointercancel', () => { releasePointer(); ptr.inside = false; });
     canvas.addEventListener('pointerleave', () => { ptr.inside = false; });
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     canvas.addEventListener('wheel', (e) => {
@@ -1405,7 +1479,8 @@ void main() { fragColor = uCol; }`;
     const SPACE_KEYS = { Digit1: '1', Digit2: '2', Digit3: '3', Digit4: '4', Digit5: '5', Digit6: '6', Digit7: '7', Digit8: '8', Digit9: '9', Digit0: '10', Minus: '11', KeyY: 'h' };
     window.addEventListener('keydown', (e) => {
       const tag = e.target && e.target.tagName;
-      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || e.metaKey || e.ctrlKey) return;
+      if (tag === 'SELECT' || tag === 'TEXTAREA' || e.metaKey || e.ctrlKey) return;
+      if (tag === 'INPUT' && (e.target.type !== 'range' || e.code.startsWith('Arrow'))) return;   // a slider only needs its arrows
       if (hyInside() && ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE'].includes(e.code)) { keys.add(e.code); e.preventDefault(); return; }
       if (SPACE_KEYS[e.code]) { setSpace(SPACE_KEYS[e.code]); return; }
       switch (e.code) {
@@ -1425,6 +1500,7 @@ void main() { fragColor = uCol; }`;
         case 'KeyG': toggle('cells'); break;
         case 'KeyF': toggle('foam'); break;
         case 'KeyL': toggle('support'); break;
+        case 'KeyM': setSound(!state.sound); break;
         case 'BracketRight': state.speed = Math.min(60, state.speed + 2); syncUI(); break;
         case 'BracketLeft': state.speed = Math.max(1, state.speed - 2); syncUI(); break;
         default: break;
@@ -1458,7 +1534,7 @@ void main() { fragColor = uCol; }`;
     function setView(k) {
       if (isHyper()) {
         state.hyView = k;
-        if (k === 'inside') { fly.yaw = cam.yaw + Math.PI; fly.pitch = -cam.pitch * 0.5; }
+        if (k === 'inside') { fly.yaw = -cam.yaw; fly.pitch = -cam.pitch * 0.5; }
         dirty = true;
         syncUI(); persist();
       } else if (dimOf() <= 2) { state.lowView = k; rebuild(); }
@@ -1473,7 +1549,7 @@ void main() { fragColor = uCol; }`;
         state.vonNeumann[state.space] = !isVN();
         W.nd_set_von_neumann(world.h, isVN() ? 1 : 0);
       }
-      if (!applyRuleText(currentRule(), false)) applyRuleText(presetsFor(ruleKey())[0][0], false);
+      if (!applyRuleText(currentRule(), false)) applyRuleText(defaultRule(), false);
       reseed();
       syncUI(); persist();
     }
@@ -1533,7 +1609,7 @@ void main() { fragColor = uCol; }`;
       const idx = ps.findIndex(([r]) => r === cur);
       sel.value = String(idx);
       const ri = $('rule-text');
-      if (document.activeElement !== ri) ri.value = cur;
+      if (document.activeElement !== ri && ri.value !== cur) { ri.value = cur; clearRuleError(); }
 
       seg($('seg-color'), COLORS, (k) => k === state.color, setColor, (k) => k === 'w' && !(world && world.kind === 'nd' && world.d > 3));
       legend();
@@ -1561,8 +1637,8 @@ void main() { fragColor = uCol; }`;
       const tp = trailsPossible();
       seg($('seg-layers'), [['cells', 'cells'], ['field', 'field'], ['trails', 'trails'], ['boids', 'boids']],
         (k) => state[k], toggle, (k) => (k === 'trails' && !tp) || (k === 'boids' && (!tp || !state.trails)));
-      seg($('seg-toggles'), [['foam', 'foam'], ['support', 'life support'], ['orbit', isHyper() ? 'drift' : 'auto-orbit'], ['glow', 'glow'], ['floor', 'floor'], ['draw', 'draw']],
-        (k) => state[k], (k) => (k === 'draw' ? setDraw(!state.draw) : toggle(k)));
+      seg($('seg-toggles'), [['foam', 'foam'], ['support', 'life support'], ['orbit', isHyper() ? 'drift' : 'auto-orbit'], ['glow', 'glow'], ['floor', 'floor'], ['draw', 'draw'], ['sound', '♪ sound', 'Births play a pentatonic scale: low cells, low notes (M)']],
+        (k) => state[k], (k) => (k === 'draw' ? setDraw(!state.draw) : k === 'sound' ? setSound(!state.sound) : toggle(k)));
       $('trail-ctl').classList.toggle('off', !(state.trails && tp));
       $('trailN').value = String(state.trailN);
       $('v-trailN').textContent = '×' + (+trailMult().toPrecision(2));
@@ -1573,7 +1649,7 @@ void main() { fragColor = uCol; }`;
 
       $('hint').innerHTML = hyInsideUI()
         ? 'Drag look · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><kbd>Q</kbd><kbd>E</kbd> fly · Wheel forward · Click add · Right-click remove · <kbd>Space</kbd> play <kbd>→</kbd> step <kbd>V</kbd> view <kbd>H</kbd> hide'
-        : 'Drag orbit · Right-drag pan · Wheel zoom · Click add · Right-click remove · <kbd>1</kbd>–<kbd>0</kbd> <kbd>-</kbd> dims <kbd>Y</kbd> H³ <kbd>V</kbd> view <kbd>N</kbd> nbhd <kbd>K</kbd> colour <kbd>T</kbd> trails <kbd>B</kbd> boids <kbd>E</kbd> field <kbd>Space</kbd> play <kbd>S</kbd> step <kbd>R</kbd> seed <kbd>C</kbd> clear <kbd>H</kbd> hide';
+        : 'Drag orbit · Right-drag pan · Wheel zoom · Click add · Right-click remove · <kbd>1</kbd>–<kbd>0</kbd> <kbd>-</kbd> dims <kbd>Y</kbd> H³ <kbd>V</kbd> view <kbd>N</kbd> nbhd <kbd>K</kbd> colour <kbd>T</kbd> trails <kbd>B</kbd> boids <kbd>E</kbd> field <kbd>Space</kbd> play <kbd>S</kbd> step <kbd>R</kbd> seed <kbd>C</kbd> clear <kbd>M</kbd> sound <kbd>H</kbd> hide';
     }
     const hyInsideUI = () => isHyper() && state.hyView === 'inside';
 
@@ -1587,7 +1663,8 @@ void main() { fragColor = uCol; }`;
         const stops = [];
         for (let k = 0; k <= 24; k++) {
           const t = k / 24;
-          const rgb = [0, 0.6667, 0.3333].map((o) => Math.round(255 * (0.5 + 0.5 * Math.cos(2 * Math.PI * (t + o)))));
+          // CSS angles run clockwise, the shader's atan() counter-clockwise.
+          const rgb = [0, 0.6667, 0.3333].map((o) => Math.round(255 * (0.5 + 0.5 * Math.cos(2 * Math.PI * (o - t)))));
           stops.push(`rgb(${rgb}) ${(t * 360).toFixed(1)}deg`);
         }
         lg.className = 'ring';
@@ -1612,7 +1689,7 @@ void main() { fragColor = uCol; }`;
         lt.textContent = 'hue = position\nalong axis 4';
       } else if (c === 'height' || c === 'neon') {
         lg.className = 'square';
-        lg.style.background = c === 'neon' ? 'linear-gradient(to top, #0df2ff, #ff1fbf)' : 'linear-gradient(to top, #e04080, #40a0e0, #a0e040)';
+        lg.style.background = c === 'neon' ? 'linear-gradient(to top, #0df2ff, #ff1fbf)' : 'linear-gradient(to top, #68f91e, #1479ef, #e60b90)';
         lt.textContent = 'colour = height';
       } else {
         lg.style.background = 'radial-gradient(circle, #eee 30%, transparent 34%)';
@@ -1806,6 +1883,7 @@ void main() { fragColor = uCol; }`;
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         gl.uniform1f(u.uWidth, state.trailW * dpr);
         gl.uniform1f(u.uGain, state.cells ? 0.8 : 1.1);
+        gl.uniform1i(u.uHead, PT.head); gl.uniform1i(u.uLen, PT.K); gl.uniform1i(u.uCount, PT.n);
         setColorUniforms(u, view);
         gl.bindVertexArray(trailVA);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, PT.segCount);
@@ -1848,6 +1926,7 @@ void main() { fragColor = uCol; }`;
       time += dt / 1000;
       if (dt > 0) fps = fps * 0.92 + (1000 / dt) * 0.08;
 
+      let stepped = false;
       const interval = 1000 / state.speed;
       const dur = Math.min(interval, 200);
       sinceStep += dt;
@@ -1858,6 +1937,7 @@ void main() { fragColor = uCol; }`;
           spent += doStep();
           sinceStep -= interval;
           steps++;
+          stepped = true;
         }
         if (sinceStep >= interval) sinceStep = 0; // fell behind: drop the backlog
         if (state.support) lifeSupport(dt / 1000);
@@ -1876,6 +1956,7 @@ void main() { fragColor = uCol; }`;
       }
       PT.segCount = state.trails && PT.ok ? updateParticles(dt / 1000) : 0;
       drawn = render(t, B);
+      if (state.sound && stepped) sing(B);
       updateHud(now);
       requestAnimationFrame(frame);
     }
@@ -1890,7 +1971,7 @@ void main() { fragColor = uCol; }`;
     window.__life = {
       W, state, cam, fly,
       get world() { return world; },
-      setSpace, setView, setColor, toggle, reseed, surprise, setDraw, manualStep, toggleNeighbourhood,
+      setSpace, setView, setColor, toggle, reseed, surprise, setDraw, setSound, manualStep, toggleNeighbourhood,
       applyRuleText, parseRule, pickAt,
       stats: () => ({ gen: generation(), alive: alive(), drawn, fps, stepMs, counts, trails: PT.segCount || 0 }),
     };

@@ -24,6 +24,7 @@
 //! Flow vectors are stored in each cell's own frame. Moving them to a face
 //! neighbour's frame is one of the 48 symmetries of the cube, precomputed.
 
+use crate::display::q8;
 use crate::nd::Rng;
 use std::collections::{BinaryHeap, HashMap};
 
@@ -420,6 +421,8 @@ pub struct HyperSim {
     survive: Vec<u8>,
     pub cur: Vec<u8>,
     nxt: Vec<u8>,
+    /// Living neighbours of every cell, for `step`.
+    count: Vec<u8>,
     rho: [Vec<f32>; 3],
     ri: usize,
     pub vel: Vec<[f32; 3]>,
@@ -432,15 +435,14 @@ pub struct HyperSim {
     pub n_live: usize,
     pub n_dying: usize,
     pub haze: Vec<u32>,
+    /// Draw list out of date: rebuild it with (true) or without the dying cells.
+    stale: Option<bool>,
+    /// Change of density over two steps; the extra last entry stands for missing neighbours.
+    delta: Vec<f32>,
     /// Column-major f32 copy of every cell's matrix, for the GPU.
     pub mats32: Vec<f32>,
     /// Row-major f64 matrix handed to the page by `mat64`.
     pub mat64: [f64; 16],
-}
-
-#[inline]
-fn q8(v: f32) -> u32 {
-    ((v * 100.0).round().clamp(-127.0, 127.0) as i32 as u8) as u32
 }
 
 impl HyperSim {
@@ -464,6 +466,7 @@ impl HyperSim {
             survive: vec![0; k + 1],
             cur: vec![0; n],
             nxt: vec![0; n],
+            count: vec![0; n],
             rho: [vec![0.0; n], vec![0.0; n], vec![0.0; n]],
             ri: 0,
             vel: vec![[0.0; 3]; n],
@@ -476,6 +479,8 @@ impl HyperSim {
             n_live: 0,
             n_dying: 0,
             haze: Vec::new(),
+            stale: None,
+            delta: vec![0.0; n + 1],
             mats32,
             mat64: [0.0; 16],
         };
@@ -526,15 +531,24 @@ impl HyperSim {
 
     pub fn step(&mut self) {
         let (k, ks) = (self.hc.k, self.rule_slots);
-        let adj = &self.hc.adj;
+        // Neighbours are mutual, so the few living cells can report to theirs.
+        self.count.fill(0);
+        for (i, &c) in self.cur.iter().enumerate() {
+            if c != 0 {
+                for &j in &self.hc.adj[i * k..i * k + ks] {
+                    if j >= 0 {
+                        self.count[j as usize] += 1;
+                    }
+                }
+            }
+        }
         let mut alive = 0;
         for i in 0..self.len() {
             if self.hc.void[i] != 0 {
                 self.nxt[i] = 0;
                 continue;
             }
-            let row = &adj[i * k..i * k + ks];
-            let mut nb: usize = row.iter().map(|&j| (j >= 0 && self.cur[j as usize] != 0) as usize).sum();
+            let mut nb = self.count[i] as usize;
             let deg = if ks == FACE_SLOTS { self.hc.deg_face[i] } else { self.hc.deg_all[i] } as usize;
             if deg != ks {
                 nb = (nb * ks + deg / 2) / deg;
@@ -557,7 +571,14 @@ impl HyperSim {
         self.ri = (self.ri + 1) % 3;
         self.fill_rho();
         self.flow();
-        self.build(true);
+        self.stale = Some(true);
+    }
+
+    /// Bring `inst` and `haze` up to date after steps and edits.
+    pub fn refresh(&mut self) {
+        if let Some(with_dying) = self.stale.take() {
+            self.build(with_dying);
+        }
     }
 
     fn fill_rho(&mut self) {
@@ -572,24 +593,20 @@ impl HyperSim {
         let now = &self.rho[self.ri];
         let old = &self.rho[(self.ri + 1) % 3];
         let n = self.len();
+        for ((d, &a), &b) in self.delta.iter_mut().zip(now).zip(old) {
+            *d = a - b;
+        }
         for i in 0..n {
             if self.hc.void[i] != 0 {
                 self.vel[i] = [0.0; 3];
                 continue;
             }
             let mut m = [0.0f32; 3];
-            for s in 0..k {
-                let j = self.hc.adj[i * k + s];
-                if j < 0 {
-                    continue;
-                }
-                let dl = now[j as usize] - old[j as usize];
-                if dl != 0.0 {
-                    let u = self.hc.dirs[s];
-                    m[0] += dl * u[0];
-                    m[1] += dl * u[1];
-                    m[2] += dl * u[2];
-                }
+            for (&j, u) in self.hc.adj[i * k..(i + 1) * k].iter().zip(&self.hc.dirs) {
+                let dl = self.delta[(j as u32 as usize).min(n)]; // -1 lands on the zero at the end
+                m[0] += dl * u[0];
+                m[1] += dl * u[1];
+                m[2] += dl * u[2];
             }
             let v = &mut self.vel[i];
             for a in 0..3 {
@@ -624,7 +641,7 @@ impl HyperSim {
     }
 
     /// Rebuild the draw list: exposed live cells, then cells that just died, and the haze list.
-    pub fn build(&mut self, with_dying: bool) {
+    fn build(&mut self, with_dying: bool) {
         let k = self.hc.k;
         let mut inst = std::mem::take(&mut self.inst);
         inst.clear();
@@ -671,7 +688,7 @@ impl HyperSim {
             }
         }
         self.nxt.fill(0);
-        self.build(false);
+        self.stale = Some(false);
     }
 
     /// Random fill of the cells within `radius` (hyperbolic distance) of the origin.
@@ -729,7 +746,7 @@ impl HyperSim {
     pub fn sparks(&mut self, count: usize) {
         for _ in 0..count {
             let i = self.rng.below(self.len());
-            if self.hc.void[i] == 0 {
+            if self.hc.void[i] == 0 && self.cur[i] == 0 {
                 self.cur[i] = 1;
             }
         }
@@ -774,7 +791,7 @@ impl HyperSim {
         self.rho = rho;
         self.count_alive();
         self.nxt.fill(0);
-        self.build(false);
+        self.stale = Some(false);
     }
 
     /// Copy cell k's matrix (row-major f64) into `mat64`.
@@ -879,6 +896,15 @@ mod tests {
     }
 
     #[test]
+    fn sparks_leave_living_cells_alone() {
+        let mut s = HyperSim::new(3000, 1);
+        s.randomize(1.0, 99.0, 1);
+        s.cur.iter_mut().filter(|c| **c != 0).for_each(|c| *c = 9);
+        s.sparks(200);
+        assert!(s.cur.iter().all(|&c| c == 0 || c == 9), "a spark reset a living cell's age");
+    }
+
+    #[test]
     fn steps_and_builds() {
         let mut s = HyperSim::new(3000, 1);
         let k = s.slots() as u32;
@@ -886,6 +912,7 @@ mod tests {
         s.randomize(0.3, 3.0, 9);
         for _ in 0..5 {
             s.step();
+            s.refresh();
             assert_eq!(s.inst.len(), 2 * (s.n_live + s.n_dying));
             assert!(s.alive() <= s.interior());
         }
